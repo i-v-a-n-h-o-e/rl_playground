@@ -1,0 +1,428 @@
+\documentclass[10pt, pdf, hyperref={unicode},aspectratio=1610,clock, envcountsect]{beamer}
+
+% Подключение пакета для поддержки русского языка 
+\usepackage[russian]{babel}
+
+% Использование пакета fontspec для настройки шрифтов 
+\usepackage{fontspec} \setmainfont[Ligatures=TeX]{Times New Roman} \setsansfont[Ligatures=TeX]{Arial} \setmonofont{Courier New}
+\usepackage{emoji}
+\usepackage{caption}
+\usepackage{algorithm2e}
+% Определение темы Beamer (можно выбрать любую другую) 
+\usepackage{amsmath,amssymb,amsfonts,amsthm,graphicx} 
+\graphicspath{{../docs/figures/project-summary/}{docs/figures/project-summary/}{chauffeur-evader/docs/figures/project-summary/}}
+\usetheme{Pittsburgh}
+\usecolortheme{seagull}
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta, shapes.geometric, fit}
+
+% Определение стилей для узлов
+\tikzset{
+	theme/.style={rectangle, rounded corners=5pt, draw=black!50, thick, 
+		fill=gray!15, text width=5.5cm, minimum height=1.0cm, 
+		align=center, font=\Large\bfseries\sffamily, inner sep=8pt},
+	class/.style={rectangle, draw=blue!70, thick, 
+		fill=blue!10, text width=4.5cm, minimum height=0.8cm, 
+		align=center, font=\normalsize\bfseries\sffamily, inner sep=5pt},
+	subclass/.style={rectangle, draw=green!60!black, dashed, thin, 
+		fill=green!10, text width=3.8cm, minimum height=0.7cm, 
+		align=center, font=\footnotesize\sffamily, inner sep=4pt}
+}
+
+
+%\setbeamercovered{transparent} %Что это?
+\setbeamertemplate{navigation symbols}{} % Что это?
+\setbeamertemplate{theorems}[numbered]
+
+%\setbeamercolor{block body}{fg=blue,bg=white}
+\setbeamercolor{block body alerted}{bg=alerted text.fg!10}
+\setbeamercolor{block title alerted}{bg=alerted text.fg!20}
+\setbeamercolor{block body}{bg=structure!10}
+\setbeamercolor{block title}{bg=structure!20}
+\setbeamercolor{block body example}{bg=green!10}
+\setbeamercolor{block title example}{bg=green!20}
+
+\newtheorem{thm}{Теорема}
+\newtheorem{lem}{Лемма}
+\newtheorem{assert}{Утверждение}
+\newtheorem{cor}{Следствие}
+
+\theoremstyle{definition}
+\newtheorem{df}{Определение}
+
+\theoremstyle{remark}
+\newtheorem{zam}{Замечание}
+\newtheorem{con}{Condition}
+\newtheorem{stm}{Statement}
+\newtheorem{hpm}{Hypothesis}
+\newtheorem{asm}{Предположение}
+\newtheorem{ass}{Утверждение}
+\newtheorem*{prb*}{Задача}
+
+\newtheorem{question_org}{}
+\newtheorem{question_opp1}{}
+\newtheorem{question_opp2}{}
+\newtheorem{question_review}{}
+
+\newcommand{\doc}{\mbox{P r o o f}}
+\newcommand{\frc}[2]{\scriptsize\raisebox{2pt}{$#1$}\big/\raisebox{-3pt}{$#2$}} 
+
+\setbeamertemplate{footline}
+{%
+	\begin{beamercolorbox}{section in head/foot}
+		\vskip2pt%
+		\hbox to \paperwidth{ \insertnavigation{0.9\paperwidth}
+			%\hfill \initclock \resetcrono
+			%{\tiny \cronominutes \pdfcolon \cronoseconds}
+			{\scriptsize \bfseries \insertframenumber}\hspace*{3mm}}%
+		\vskip2pt
+	\end{beamercolorbox}%
+}
+
+\DeclareCaptionLabelFormat{bf-parens}{Figure \textbf{#2}}
+\captionsetup{labelformat = bf-parens, labelsep = endash}
+
+\title{Исследование методов обучения с подкреплением для аппроксимации решений дифференциальных игр преследования-уклонения}
+\author{И.\,О.~Осипов}
+\date{{OTUS, \\  2026 г.}}
+
+\begin{document}
+	\setemojifont{TwemojiMozilla}
+	
+	\begin{frame}[plain]
+		\maketitle
+	\end{frame}
+	\section{Структура доклада}
+	\begin{frame}{Структура доклада}
+		\begin{itemize}
+			\item[\emoji{green-circle}] Описание задачи
+			\item[\emoji{green-circle}] Стратегии управления
+			\item[\emoji{green-circle}] PPO и обучение
+			\item[\emoji{green-circle}] Сравнение стратегий
+			\item[\emoji{green-circle}] Результаты на 6 532 начальных условиях
+			\item[\emoji{green-circle}] Восемь реперных траекторий
+			\item[\emoji{green-circle}] Заключение
+		\end{itemize}
+	\end{frame}
+	
+	\section{Описание задачи}
+	\begin{frame}{Игра «Шофёр-убийца»\textsuperscript{1, 2}}
+		\begin{columns}[T,onlytextwidth]
+			\begin{column}{0.48\textwidth}
+				\textbf{Уравнения движения}
+				\[
+				\left\{
+				\begin{aligned}
+					\dot{x}_p &= \sin\theta_p,\\
+					\dot{y}_p &= \cos\theta_p,\\
+					\dot{\theta}_p &= \phi,\\
+					\dot{x}_e &= \gamma\sin\theta_e,\\
+					\dot{y}_e &= \gamma\cos\theta_e.
+				\end{aligned}
+				\right.
+				\]
+				Направления движения $\theta_p,\theta_e$ отсчитываются по часовой стрелке от оси $Oy$.
+			\end{column}
+			\begin{column}{0.47\textwidth}
+				\textbf{Цели игроков}
+				\medskip
+
+				Шофёр $P$ старается захватить пешехода (приблизиться к нему на расстояние $\beta$) как можно быстрее.
+				Его скорость и минимальный радиус поворота равны 1.
+				Угловая скорость $\phi\in[-1,1]$.
+				\medskip
+
+				Пешеход $E$  пытается избегать захвата как можно дольше.
+				Он может мгновенно менять направление движения, сохраняя скорость $\gamma=0.5$.
+			\end{column}
+		\end{columns}
+
+		\footnotetext[1]{\href{https://store.doverpublications.com/products/9780486406824}{Р. Айзекс, \textit{Differential Games} (1965)}}
+		\footnotetext[2]{\href{https://sector3.imm.uran.ru/magistr/literat/MerzThesis.pdf}{Э. Мерц, \textit{The Homicidal Chauffeur} (диссертация, 1971)}}
+	\end{frame}
+
+	\begin{frame}{Игра «Шофёр-убийца»}
+		\begin{columns}[c,onlytextwidth]
+			\begin{column}{0.55\textwidth}
+				Перепишем уравнения относительно $(x,y)$~--- положения пешехода относительно машины.
+				Ось $y$ направлена по курсу машины, ось $x$~--- вправо.
+				\[
+				\left\{
+				\begin{aligned}
+					\dot{x} &= -\phi y + \gamma\sin\psi,\\
+					\dot{y} &= -1 + \phi x + \gamma\cos\psi.
+				\end{aligned}
+				\right.
+				\]
+				\begin{itemize}
+					\item $\phi\in[-1,1]$~--- угловая скорость машины. При $\phi>0$ машина поворачивает вправо.
+					\item $\psi=\theta_e-\theta_p$~--- курс пешехода относительно курса машины.
+					\item Захват происходит при первом контакте с кругом $\sqrt{x^2+y^2}\leq\beta$, где $\beta=0.3$. Игра длится $T=20$.
+				\end{itemize}
+			\end{column}
+			\begin{column}{0.42\textwidth}
+				\centering
+				\begin{tikzpicture}[>=Latex,scale=0.94]
+					\coordinate (P) at (0,0);
+					\coordinate (E) at (2.3,1.35);
+					\draw[fill=black!8,draw=black!50] (P) circle[radius=0.64];
+					\draw[->,gray] (-0.9,0) -- (4.25,0) node[right] {$x$};
+					\draw[->,gray] (0,-0.85) -- (0,3.05) node[above] {$y$};
+					\draw[->,thick] (P) -- (0,1.55) node[left] {$v_P=1$};
+					\draw[gray,densely dashed] (0,1.35) -- (E) -- (2.3,0);
+					\draw[thick] (P) -- ++(-42:0.64) node[below right,inner sep=1pt] {$\beta$};
+					\draw[gray,densely dashed] (E) -- ++(0,1.5);
+					\draw[->,thick,blue!65!black] (E) -- ++(40:1.45) node[above right] {$v_E=\gamma$};
+					\draw[->,blue!65!black] (2.3,2.07) arc[start angle=90,end angle=40,radius=0.72];
+					\node[blue!65!black] at (2.76,2.18) {$\psi$};
+					\fill (P) circle[radius=1.5pt] node[below left] {$P$};
+					\fill (E) circle[radius=1.5pt] node[below right] {$E(x,y)$};
+				\end{tikzpicture}
+			\end{column}
+		\end{columns}
+	\end{frame}
+
+	\section{Стратегии управления}
+	\begin{frame}{Классическая стратегия водителя}
+		Пусть $V(x,y)$~--- цена игры, то есть гарантированное время до захвата.
+		Водитель минимизирует его, выбирая
+		\[
+			S=yV_x-xV_y,\qquad \phi^*=\operatorname{sgn}S\quad(S\ne 0).
+		\]
+		\begin{itemize}
+			\item На быстрой стороне барьера водитель поворачивает к пешеходу с предельной угловой скоростью. Дуга ведёт к захвату или к выходу на ось для прямой погони.
+			\item На медленной стороне водитель может сначала отвернуть и обойти пешехода. При достижении линии переключения он меняет управление по правилам соответствующей ветви.
+			\item Если пешеход прямо впереди ($x=0,\ y>\beta$), водитель едет прямо ($\phi=0$).
+		\end{itemize}
+	\end{frame}
+
+	\begin{frame}{Классическая стратегия пешехода}
+		\begin{columns}[c,onlytextwidth]
+			\begin{column}{0.59\textwidth}
+				На гладкой ветви пешеход бежит в направлении наибольшего роста времени до захвата.
+				\[
+					(\sin\psi^*,\cos\psi^*)=\frac{\nabla V}{\lVert\nabla V\rVert},\qquad
+					\psi^*=\operatorname{atan2}(V_x,V_y).
+				\]
+				На линиях рассеяния курс может зависеть от выбранного водителем поворота.
+				\medskip
+
+				В эксперименте все водители играют против этой стратегии с номинальным зазором $\varepsilon=0{.}001$.
+				На безопасной дуге пешеход выбирает курс, при котором сохраняется расстояние $r=\rho=\beta+\varepsilon=0{.}301$.
+				\[
+					\dot r=\gamma\cos(\psi-\theta)-\cos\theta=0,
+					\quad \theta=\operatorname{atan2}(x,y).
+				\]
+			\end{column}
+			\begin{column}{0.37\textwidth}
+				\centering
+				\begin{tikzpicture}[>=Latex,scale=0.94]
+					\coordinate (P) at (0,0);
+					\coordinate (E) at (20:1.45);
+					\draw[fill=black!8,draw=black!50] (P) circle[radius=1.12];
+					\draw[gray,densely dashed] (P) circle[radius=1.45];
+					\draw[->,gray] (P) -- (0,1.92) node[above] {$y$};
+					\draw[gray] (P) -- (E);
+					\draw[thick,blue!65!black] (30:1.45) arc[start angle=30,end angle=-25,radius=1.45];
+					\draw[->,thick,blue!65!black] (E) -- ++(67:0.94) node[right,inner sep=2pt] {$v_E$};
+					\draw[gray] (-145:1.12) -- ++(-0.32,-0.24) node[below left,inner sep=1pt] {$r=\beta$};
+					\draw[gray] (-40:1.45) -- ++(0.36,-0.30) node[below right,inner sep=1pt] {$r=\rho$};
+					\fill (P) circle[radius=1.5pt] node[below left] {$P$};
+					\fill (E) circle[radius=1.5pt] node[right] {$E$};
+				\end{tikzpicture}
+			\end{column}
+		\end{columns}
+	\end{frame}
+
+	\begin{frame}{Эвристический водитель}
+		\begin{columns}[c,onlytextwidth]
+			\begin{column}{0.58\textwidth}
+				Водитель на каждом шаге поворачивает к текущему положению пешехода. Угол $\alpha$ отсчитывается от курса машины.
+				\[
+					\alpha=\operatorname{atan2}(x,y),\qquad
+					\phi=\operatorname{clip}\!\left(\frac{\alpha}{\Delta t_0},-1,1\right).
+				\]
+				$\Delta t_0=0{.}05$~--- шаг интегрирования. 
+			\end{column}
+			\begin{column}{0.37\textwidth}
+				\centering
+				\begin{tikzpicture}[>=Latex]
+					\coordinate (P) at (0,0);
+					\coordinate (E) at (2.45,0);
+					\draw[->,gray] (-0.48,0) -- (3.02,0) node[right] {$x$};
+					\draw[->,thick] (P) -- (0,2.15) node[above] {Курс машины};
+					\draw[very thick,blue!65!black] (P) -- (E);
+					\draw[->,blue!65!black] (0,0.86) arc[start angle=90,end angle=0,radius=0.86];
+					\node[blue!65!black] at (0.98,0.98) {$\alpha=\pi/2$};
+					\fill (P) circle[radius=1.5pt] node[below left] {$P$};
+					\fill (E) circle[radius=1.5pt] node[below] {$E$};
+				\end{tikzpicture}
+			\end{column}
+		\end{columns}
+	\end{frame}
+
+	\section{PPO и обучение}
+
+	\begin{frame}{Среда PPO}
+		Агент управляет водителем и выбирает угловую скорость $\phi\in[-1,1]$.
+		Пешеход убегает по  классической стратегии с зазором $\varepsilon=0{.}001$.
+
+		\medskip
+		Наблюдение состоит из шести признаков.
+		\[
+			\left(f(x),\ f(y),\ f(r),\ \frac{x}{r},\ \frac{y}{r},\ \frac{T-t}{T}\right),
+			\qquad r=\sqrt{x^2+y^2},\quad
+			f(z)=\frac{2}{\pi}\arctan\frac{z}{4}.
+		\]
+		Первые три признака кодируют положение и расстояние, следующие два~--- направление на пешехода, последний~--- долю оставшегося времени.
+
+		\medskip
+		\begin{itemize}
+			\item При обучении старт выбирается равномерно из квадрата $[-4,4]^2$ за пределами круга захвата.
+			\item Длительность шага $\Delta t\leq 0{.}05$. Шаг может закончиться раньше на линии переключения, при захвате или по достижении $T=20$.
+		\end{itemize}
+	\end{frame}
+
+	\begin{frame}{Награда PPO}
+		За переход $s_t\to s_{t+1}$ среда начисляет
+		\[
+			R_t=\mathbf{1}_{\{\text{захват на шаге }t\}}
+			-\frac{\Delta t}{20}+0{.}99\,\Phi(s_{t+1})-\Phi(s_t).
+		\]
+		\begin{itemize}
+			\item За захват при первом контакте начисляется $+1$.
+			\item Штраф за время пропорционален фактической длительности шага $\Delta t$.
+			\item Потенциал $\Phi(s)$ растёт при сближении с пешеходом.
+		\end{itemize}
+		\[
+			\Phi(s)=
+			\begin{cases}
+				\dfrac{0{.}1}{1+(r-\beta)/4}, & \text{до завершения эпизода},\\[4pt]
+				0, & \text{в терминальном состоянии}.
+			\end{cases}
+		\]
+	\end{frame}
+
+	\begin{frame}{Архитектура и обучение PPO}
+		\begin{columns}[T,onlytextwidth]
+			\begin{column}{0.48\textwidth}
+				\textbf{Актор}
+				\[
+					6\to64\to64\to1
+				\]
+			Выдаёт среднее нормального распределения действия. Разброс задаёт обучаемый параметр $\log\sigma$. При обучении руль сэмлируется из этого распределения.
+			\end{column}
+			\begin{column}{0.48\textwidth}
+				\textbf{Критик}
+				\[
+					6\to32\to32\to1
+				\]
+				Оценивает ожидаемую дисконтированную сумму наград из текущего состояния.
+			\end{column}
+		\end{columns}
+		\medskip
+
+		Две сети содержат суммарно $5\,987$ обучаемых параметров.
+		\begin{itemize}
+			\item После каждых $1\,024$ решений PPO выполнял 10 эпох обновления на мини-батчах по 64 перехода.
+			\item Скорость обучения $0{.}0003$, коэффициент дисконтирования $0{.}99$ за решение.
+			\item Для итоговой оценки использовал веса после $262\,144$ решений (seed~43).
+		\end{itemize}
+	\end{frame}
+
+	\section{Сравнение стратегий}
+	\begin{frame}{Методика сравнения стратегий}
+		Классический водитель, эвристика и PPO стартуют из одних и тех же $6\,532$ точек сетки $[-4,4]^2$ с шагом $0{.}1$. Точки внутри круга захвата и на его границе исключены.
+		\medskip
+		\begin{itemize}
+			\item \textbf{Соперник.} Во всех эпизодах действует классический пешеход с номинальным зазором $0{.}001$. PPO использует среднее распределения действия.
+			\item \textbf{Динамика.} Шаг длится до $0{.}05$. На каждом шаге руль $\phi$ и абсолютный курс пешехода постоянны, поэтому относительный курс меняется по закону $\dot\psi=-\phi$.
+			\item \textbf{Основная метрика.} Доля всех стартов с первым контактом к $T=20$. Без контакта к этому сроку фиксируется тайм-аут.
+			\item \textbf{Время захвата.} Среднее время считают по захватам каждой стратегии, а разность времён между двумя стратегиями~--- по их общим захватам.
+		\end{itemize}
+	\end{frame}
+
+	\section[Результаты на сетке]{Результаты на 6\,532 начальных условиях}
+	\begin{frame}{Результаты на 6\,532 начальных условиях}
+		\centering
+		\renewcommand{\arraystretch}{1.35}
+		\begin{tabular}{@{}lrrrr@{}}
+			\textbf{Водитель} & \textbf{Захваты} & \textbf{Тайм-ауты} &
+			\textbf{Доля захватов} & \shortstack{\textbf{Среднее время}\\\textbf{до захвата}} \\
+			\hline
+			Классический & $6\,532$ & $0$ & $100{.}00\,\%$ & $10{.}944$ \\
+			Эвристика & $4\,043$ & $2\,489$ & $61{.}90\,\%$ & $8{.}752$ \\
+			PPO & $4\,045$ & $2\,487$ & $61{.}93\,\%$ & $8{.}819$ \\
+		\end{tabular}
+		\par\bigskip
+		\begin{itemize}
+			\item PPO поймал пешехода на всех $4\,043$ успешных стартах эвристики и ещё на двух. На общих захватах PPO в среднем затратил на $0{.}063$ единицы модельного времени больше эвристики.
+			\item На $4\,045$ общих захватах с классическим водителем PPO в среднем затратил на $0{.}065$ единицы модельного времени больше.
+		\end{itemize}
+	\end{frame}
+
+	\begin{frame}{Карта времени захвата}
+		\centering
+		\includegraphics[width=\textwidth]{capture-times.png}
+		\par\smallskip
+		У эвристики и PPO области тайм-аутов почти совпадают.
+	\end{frame}
+
+	\section[Реперы P1--P8]{Восемь реперных траекторий}
+	\newcommand{\benchmarkframe}[6]{%
+		\begin{frame}{#1 \quad $(#2)$}
+			\begin{columns}[c,onlytextwidth]
+				\begin{column}{0.67\textwidth}
+					\includegraphics[width=\linewidth,height=7.7cm,keepaspectratio,trim=0 0 0 20bp,clip]{#1.png}
+				\end{column}
+				\begin{column}{0.30\textwidth}
+					\raggedright
+					\small
+					\textbf{Время до захвата}
+					\par\smallskip
+					\begin{tabular}{@{}lr@{}}
+						Классический & #3 \\
+						Эвристика & #4 \\
+						PPO & #5 \\
+					\end{tabular}
+					\par\medskip
+					#6
+				\end{column}
+			\end{columns}
+		\end{frame}%
+	}
+
+	\benchmarkframe{P1}{0;\,2{.}3}{$4{.}000$}{$4{.}000$}{$4{.}006$}{%
+		Классический водитель и эвристика едут прямо вдоль оси $y$. PPO начинает с поворота влево и достигает круга чуть правее оси.}
+
+	\benchmarkframe{P2}{1;\,2{.}5}{$4{.}806$}{$4{.}806$}{$4{.}813$}{%
+		Все водители начинают с предельного правого поворота. Классический водитель и эвристика выходят на ось $y$, а PPO достигает круга чуть правее оси.}
+
+	\benchmarkframe{P3}{0{.}2;\,1}{$1{.}442629$}{$1{.}442633$}{$1{.}443488$}{%
+		Все три водителя поворачивают вправо и сближаются с пешеходом почти по одной траектории. Разброс времени захвата меньше $0{.}001$.}
+
+	\benchmarkframe{P4}{0{.}45;\,1}{$18{.}278$}{тайм-аут}{тайм-аут}{%
+		Классический водитель начинает с левого поворота и после обхода догоняет пешехода вдоль оси. У эвристики и PPO правый поворот приводит пешехода к защитному барьеру, затем к дуге при $r=0{.}301$.}
+
+	\benchmarkframe{P5}{0{.}5;\,0}{$17{.}482$}{тайм-аут}{тайм-аут}{%
+		Классический водитель поворачивает влево и ловит пешехода после широкой дуги. У эвристики и PPO после правого поворота траектория сворачивается в спираль. Минимальное расстояние ~--- $0{.}359$.}
+
+	\benchmarkframe{P6}{2;\,-0{.}5}{$14{.}433$}{тайм-аут}{тайм-аут}{%
+		Классический водитель поворачивает влево и после широкой дуги возвращается к оси $y$. Эвристика и PPO поворачивают вправо. В обоих случаях пешеход выходит на защитный барьер, затем на безопасную дугу.}
+
+	\benchmarkframe{P7}{3{.}2;\,-1{.}8}{$9{.}954$}{$9{.}954$}{$9{.}975$}{%
+		Начальная дуга у всех совпадает. Классический водитель и эвристика продолжают погоню вдоль оси $y$. PPO достигает круга правее оси примерно на $0{.}021$ позже.}
+
+	\benchmarkframe{P8}{0;\,-1}{$16{.}036$}{тайм-аут}{тайм-аут}{%
+		Классический водитель сначала удаляется вдоль оси $y$ и ловит после широкой дуги. Эвристика начинает с $\phi=1$, PPO~--- с $\phi\approx0{.}359$. В обоих случаях пешеход достигает виртуальной окружности и избегает захвата до $T=20$.}
+
+	\section{Заключение}
+	\begin{frame}{Заключение}
+		\begin{itemize}
+			\item[\emoji{bar-chart}] Классический водитель лидирует по доле захватов на сетке. PPO и эвристика дают почти одинаковую долю, а преимущество PPO в два захвата сопровождается большей средней длительностью на общих успешных стартах.
+			\item[\emoji{car}] На P1–P8 классический водитель поймал пешехода во всех восьми случаях. Эвристика и PPO поймали на одних и тех же четырех стартах — P1, P2, P3 и P7. В этих четырех эпизодах PPO потребовалось чуть больше времени, чем эвристике. На P4–P6 их траектории практически совпадают, а на P8 начальные повороты различаются и обе погони заканчиваются тайм-аутом.
+			\item[\emoji{warning}] Выводы относятся к фиксированной стратегии пешехода с зазором, указанным параметрам игры и одному заранее выбранному набору весов PPO. Тайм-аут означает, что пешеход избегал захвата до $T=20$. Реперы иллюстрируют отдельные маневры, а доли захватов рассчитаны по полной сетке.
+		\end{itemize}
+	\end{frame}
+	
+\end{document}
