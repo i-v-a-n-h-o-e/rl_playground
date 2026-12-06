@@ -16,7 +16,8 @@ from chauffeur_evader.chauffeur_evaluation import (
     heuristic_pursuer,
 )
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
-from chauffeur_evader.chauffeur_task10.common import PotentialRewardEnv
+from chauffeur_evader.chauffeur_task10.common import main_training_env
+from chauffeur_evader.protocol import MAIN
 
 
 def test_frozen_transitions():
@@ -30,8 +31,8 @@ def test_frozen_transitions():
     # Reuse each adapter across starts, including after a reduced or deferred radius.
     for path, env in (
         ("evaluation", ChauffeurPPOEnv()),
-        ("base", ChauffeurPPOEnv(clearance=0.001)),
-        ("shaped", PotentialRewardEnv(clearance=0.001)),
+        ("base", ChauffeurPPOEnv()),
+        ("shaped", main_training_env()),
     ):
         assert env.action_space.shape == (1,) and env.action_space.dtype == np.float32
         assert env.observation_space.shape == (6,)
@@ -99,7 +100,7 @@ def test_evaluation_replays_decisions(name, case):
         return steps[i]["action"] if i < len(steps) else heuristic_pursuer(state, config)
 
     (run,) = _ppo_rollouts(
-        driver, [tuple(case["start"])], classical.DEFAULT_CONFIG, clearance=0.001
+        driver, [tuple(case["start"])], MAIN.game
     )
     assert run.outcome in ("capture", "time_limit"), name
     assert len(seen) >= len(steps)

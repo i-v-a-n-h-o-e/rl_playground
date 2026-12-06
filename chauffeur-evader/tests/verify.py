@@ -12,22 +12,22 @@ from itertools import batched
 
 from reference import ROOT, digest, fixture, manifest, ordered_hash
 
-from chauffeur_evader.chauffeur_classical import DEFAULT_CONFIG, classical_pursuer
+from chauffeur_evader.chauffeur_classical import classical_pursuer
 from chauffeur_evader.chauffeur_evaluation import (
-    DEFAULT_CLEARANCE,
     EpisodeResult,
     evaluate_pursuer,
     final_grid,
     heuristic_pursuer,
 )
+from chauffeur_evader.protocol import MAIN
 
 DRIVERS = ("classical", "heuristic", "ppo")
 
 
 def expected_grid(starts):
-    if len(starts) != 6532 or len(set(starts)) != len(starts):
-        raise ValueError("Expected 6532 distinct grid starts")
-    if ordered_hash(starts) != manifest()["grid_starts_sha256"]:
+    if len(starts) != MAIN.grid.count or len(set(starts)) != len(starts):
+        raise ValueError(f"Expected {MAIN.grid.count} distinct grid starts")
+    if ordered_hash(starts) != MAIN.grid.ordered_sha256:
         raise ValueError("Grid coordinates or order changed")
     expected = {name: [] for name in DRIVERS}
     with gzip.open(fixture("grid.csv.gz"), "rt", newline="") as file:
@@ -48,53 +48,58 @@ def expected_grid(starts):
 
 
 def check_protocol(spec):
-    from chauffeur_evader.chauffeur_task10 import common
+    from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
 
     model = spec["model"]
-    path = ROOT / model["path"]
-    if digest(path) != model["sha256"]:
-        raise ValueError(f"Wrong reference weights SHA-256: {path}")
-    sidecar = path.with_name("settings.json")
+    reference = MAIN.reference_model
+    provenance = MAIN.reference_provenance
+    sidecar = ROOT / provenance.settings_path
     if sidecar.exists() and digest(sidecar) != model["settings_sha256"]:
         raise ValueError(f"Training settings SHA-256 mismatch: {sidecar}")
     settings = spec["settings"]
     actual = {
-        "environment": asdict(DEFAULT_CONFIG),
-        "clearance": DEFAULT_CLEARANCE,
-        "ppo": {**common.PPO_SETTINGS, "policy": "MlpPolicy", "net_arch": common.NETWORKS["wide"]},
+        "environment": asdict(MAIN.game),
+        "clearance": MAIN.clearance,
+        "ppo": asdict(MAIN.ppo),
+        "torch_threads": MAIN.training.torch_threads,
+        "architecture": MAIN.training.architecture,
+        "reward": MAIN.reward.shaping,
+        "tuning_seed": MAIN.tuning.seed,
     }
     if (
         any(settings[k] != v for k, v in actual.items())
-        or settings["seed"] != model["seed"]
-        or settings["budgets"][-1] != model["decisions"]
-        or settings["reward"] != "potential"
-        or common.POTENTIAL_SCALE != spec["potential_scale"]
-        or common.DISCOUNT != settings["ppo"]["gamma"]
+        or (reference.sha256, reference.seed, reference.decisions)
+        != (model["sha256"], model["seed"], model["decisions"])
+        or provenance.original_path != model["path"]
+        or provenance.settings_path != model["settings_path"]
+        or provenance.settings_sha256 != model["settings_sha256"]
+        or MAIN.training.budgets != tuple(settings["budgets"])
+        or MAIN.training.seeds != tuple(spec["training_seeds"])
+        or MAIN.reward.scale != spec["potential_scale"]
+        or MAIN.grid.ordered_sha256 != spec["grid_starts_sha256"]
     ):
         raise ValueError("Reference model and evaluation/training protocol disagree")
+    load_main_checkpoint()
 
 
-def load_worker(spec):
+def load_worker():
     import torch
 
-    from chauffeur_evader.chauffeur_task10.clearance import load_checkpoint
+    from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
 
     global policy
-    torch.set_num_threads(1)
-    torch.set_num_interop_threads(1)
-    ref = spec["model"]
-    policy, _ = load_checkpoint(
-        ROOT / ref["path"], ref["sha256"], ref["seed"], ref["decisions"], ref["decisions"]
-    )
+    torch.set_num_threads(MAIN.training.torch_threads)
+    torch.set_num_interop_threads(MAIN.training.torch_threads)
+    policy, _ = load_main_checkpoint()
 
 
 def evaluate_batch(starts):
     from chauffeur_evader.chauffeur_task10.common import evaluate_model
 
     return {
-        "classical": evaluate_pursuer(classical_pursuer, starts, clearance=DEFAULT_CLEARANCE),
-        "heuristic": evaluate_pursuer(heuristic_pursuer, starts, clearance=DEFAULT_CLEARANCE),
-        "ppo": evaluate_model(policy, starts, clearance=DEFAULT_CLEARANCE),
+        "classical": evaluate_pursuer(classical_pursuer, starts),
+        "heuristic": evaluate_pursuer(heuristic_pursuer, starts),
+        "ppo": evaluate_model(policy, starts),
     }
 
 
@@ -135,7 +140,7 @@ def verify_grid():
     starts = final_grid()
     expected = expected_grid(starts)
     actual = {name: [] for name in DRIVERS}
-    with ProcessPoolExecutor(max_workers=6, initializer=load_worker, initargs=(spec,)) as pool:
+    with ProcessPoolExecutor(max_workers=6, initializer=load_worker) as pool:
         for batch in pool.map(evaluate_batch, batched(starts, 64)):
             for name in DRIVERS:
                 actual[name].extend(batch[name])

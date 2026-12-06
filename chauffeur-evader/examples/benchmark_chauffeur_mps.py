@@ -34,6 +34,7 @@ class TimedPPO(PPO):
 def ppo_times(device, workers, steps):
     env = make_vec_env(
         ChauffeurPPOEnv,
+        env_kwargs={"clearance": 0},
         n_envs=workers,
         seed=17,
         vec_env_cls=SubprocVecEnv if workers > 1 else None,
@@ -60,7 +61,7 @@ def ppo_times(device, workers, steps):
 
 
 def precision_probe():
-    env = ChauffeurPPOEnv(GameConfig(dt=0.02, horizon=4.0))
+    env = ChauffeurPPOEnv(GameConfig(dt=0.02, horizon=4.0), clearance=0)
     starts = [2.3, 2.3 + 1e-12]
     outcomes = []
     action = np.zeros(1, dtype=np.float32)

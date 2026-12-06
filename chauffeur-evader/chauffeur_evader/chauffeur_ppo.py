@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 from gymnasium import spaces
 
-from chauffeur_evader.chauffeur_classical import DEFAULT_CONFIG, FeedbackEpisode, requested_radius
+from chauffeur_evader.chauffeur_classical import FeedbackEpisode, requested_radius
 from chauffeur_evader.chauffeur_theory import BETA, GAMMA
 from chauffeur_evader.homicidal_chauffeur import (
     GameConfig,
@@ -15,12 +15,13 @@ from chauffeur_evader.homicidal_chauffeur import (
     Observation,
     Transition,
 )
+from chauffeur_evader.protocol import MAIN
 
 
 class ChauffeurPPOEnv(HomicidalChauffeurEnv):
     """Control phi against the same classical pedestrian used in evaluation."""
 
-    def __init__(self, config: GameConfig = DEFAULT_CONFIG, *, clearance: float = 0.0) -> None:
+    def __init__(self, config: GameConfig = MAIN.game, *, clearance: float = MAIN.clearance) -> None:
         if (config.gamma, config.beta) != (GAMMA, BETA):
             raise ValueError(f"The fixed evader requires gamma={GAMMA} and beta={BETA}")
         super().__init__(config)

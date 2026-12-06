@@ -52,7 +52,7 @@ class TrainingDiagnostics(BaseCallback):
 def train(output: Path, seed: int, discount: float) -> Path:
     diagnostics = TrainingDiagnostics()
     checkpoint = output / "ppo.zip"
-    with Monitor(ChauffeurPPOEnv(), filename=str(output / "training")) as env:
+    with Monitor(ChauffeurPPOEnv(clearance=0), filename=str(output / "training")) as env:
         model = PPO(
             "MlpPolicy",
             env,
@@ -91,7 +91,7 @@ def evaluate(output: Path, checkpoint: Path) -> None:
     starts = tuning_starts()
     results = {}
     diagnostics = {}
-    with ChauffeurPPOEnv() as env, (output / "episodes.csv").open("w", newline="") as file:
+    with ChauffeurPPOEnv(clearance=0) as env, (output / "episodes.csv").open("w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(("policy", "x", "y", "outcome", "end_time", "steps", "short_steps"))
         for name, policy in (("heuristic", heuristic), ("ppo", predict)):

@@ -1,25 +1,90 @@
 """Exercise failures without depending on either local checkpoint."""
 
+import json
+from dataclasses import asdict
+
 import pytest
 from reference import digest, manifest
+from stable_baselines3 import PPO
 from verify import check_protocol, compare_driver
 
 from chauffeur_evader.chauffeur_evaluation import EpisodeResult
+from chauffeur_evader.chauffeur_task10 import clearance
+from chauffeur_evader.chauffeur_task10.common import main_training_env
+from chauffeur_evader.protocol import MAIN, MAIN_PATH, load_protocol, read_json
 
 
-def test_model_preflight(tmp_path):
+def test_model_preflight(tmp_path, monkeypatch):
+    monkeypatch.setattr(clearance, "ROOT", tmp_path)
     spec = manifest()
-    path = tmp_path / "absent.zip"
-    spec["model"]["path"] = str(path)
-    with pytest.raises(FileNotFoundError):
+    path = tmp_path / MAIN.reference_model.path
+    with pytest.raises(FileNotFoundError, match="Missing external PPO checkpoint weights"):
         check_protocol(spec)
+    path.parent.mkdir(parents=True)
     path.write_bytes(b"wrong checkpoint")
     with pytest.raises(ValueError, match="SHA-256"):
         check_protocol(spec)
-    spec["model"]["sha256"] = digest(path)
     spec["settings"]["clearance"] = 0
     with pytest.raises(ValueError, match="protocol"):
         check_protocol(spec)
+
+
+@pytest.mark.parametrize("field", ["environment_version", "observation_version", "reward_version"])
+def test_main_manifest_rejects_unsupported_versions(tmp_path, field):
+    data = read_json(MAIN_PATH)
+    data[field] = "unknown"
+    path = tmp_path / "main.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=field):
+        load_protocol(path)
+
+
+def test_run_checkpoint_compatibility_and_identity(tmp_path):
+    path = tmp_path / "checkpoint.zip"
+    settings = asdict(MAIN.ppo)
+    policy, net_arch = settings.pop("policy"), settings.pop("net_arch")
+    with main_training_env() as env:
+        model = PPO(policy, env, seed=43, policy_kwargs={"net_arch": net_arch}, **settings)
+        model.num_timesteps = model._total_timesteps = MAIN.ppo.n_steps
+        model._n_updates = MAIN.ppo.n_epochs
+        model.save(path)
+
+    sidecar = tmp_path / "manifest.json"
+    with pytest.raises(FileNotFoundError, match="Missing checkpoint manifest"):
+        clearance.load_main_checkpoint(path)
+    protocol = asdict(MAIN.identity)
+    checkpoint = {
+        "path": path.name,
+        "sha256": digest(path),
+        "seed": 43,
+        "decisions": MAIN.ppo.n_steps,
+        "training_budget": MAIN.ppo.n_steps,
+    }
+
+    def write(*, identity=protocol, entry=checkpoint):
+        sidecar.write_text(
+            json.dumps({"schema_version": 1, "training_protocol": identity, "checkpoints": [entry]})
+        )
+
+    for field in (
+        "environment_version",
+        "observation_version",
+        "reward_version",
+        "configuration_sha256",
+    ):
+        write(identity={**protocol, field: "wrong"})
+        with pytest.raises(ValueError, match=field):
+            clearance.load_main_checkpoint(path)
+    write(entry={**checkpoint, "sha256": "0" * 64})
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        clearance.load_main_checkpoint(path)
+    write(entry={**checkpoint, "seed": 44})
+    with pytest.raises(ValueError, match="PPO metadata seed"):
+        clearance.load_main_checkpoint(path)
+    write()
+    _, identity = clearance.load_main_checkpoint(path)
+    assert identity["training_protocol"] == protocol
+    assert identity["sha256"] == checkpoint["sha256"]
 
 
 def test_grid_requires_each_ordered_pair_and_time(capsys):

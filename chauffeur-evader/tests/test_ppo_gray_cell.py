@@ -10,7 +10,8 @@ from stable_baselines3 import PPO
 
 from chauffeur_evader import chauffeur_classical as classical
 from chauffeur_evader.chauffeur_benchmarks import _save_figure
-from chauffeur_evader.chauffeur_evaluation import DEFAULT_CONFIG, _ppo_rollouts, heuristic_pursuer
+from chauffeur_evader.chauffeur_classical import DEFAULT_CONFIG
+from chauffeur_evader.chauffeur_evaluation import _ppo_rollouts, heuristic_pursuer
 
 
 def test_gray_cell_replay(tmp_path):

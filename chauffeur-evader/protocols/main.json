@@ -1,0 +1,139 @@
+{
+  "id": "chauffeur-main-v1",
+  "environment_version": "classical-first-contact-v1",
+  "observation_version": "scaled-state-6-v1",
+  "reward_version": "capture-time-potential-v1",
+  "environment": {
+    "gamma": 0.5,
+    "beta": 0.3,
+    "dt": 0.05,
+    "horizon": 20.0,
+    "initial_low": -4.0,
+    "initial_high": 4.0
+  },
+  "clearance": 0.001,
+  "observation": {
+    "dtype": "float32",
+    "features": [
+      "scaled_x",
+      "scaled_y",
+      "scaled_radius",
+      "x_over_radius",
+      "y_over_radius",
+      "time_left_fraction"
+    ],
+    "distance_transform": "two_over_pi_atan2",
+    "distance_scale": 4.0
+  },
+  "reward": {
+    "base": "capture_minus_actual_dt_over_horizon",
+    "shaping": "potential",
+    "potential": "inverse_normalized_clearance",
+    "scale": 0.1,
+    "distance_scale": 4.0,
+    "terminal_potential": 0.0,
+    "discount_unit": "decision"
+  },
+  "ppo": {
+    "device": "cpu",
+    "n_steps": 1024,
+    "gamma": 0.99,
+    "batch_size": 64,
+    "n_epochs": 10,
+    "learning_rate": 0.0003,
+    "gae_lambda": 0.95,
+    "ent_coef": 0.0,
+    "policy": "MlpPolicy",
+    "net_arch": {
+      "pi": [
+        64,
+        64
+      ],
+      "vf": [
+        32,
+        32
+      ]
+    }
+  },
+  "training": {
+    "architecture": "wide",
+    "seeds": [
+      17,
+      29,
+      43
+    ],
+    "budgets": [
+      131072,
+      262144
+    ],
+    "torch_threads": 1
+  },
+  "starts": {
+    "grid": {
+      "scale": 10,
+      "count": 6532,
+      "ordered_sha256": "cdff0efa4dd3833a93613dfc49d176666b06728bb9d470041683b41213da5b48"
+    },
+    "tuning": {
+      "seed": 42,
+      "count": 512,
+      "path": "experiments/chauffeur-task10-v1/tuning_starts.csv",
+      "sha256": "066112c229f6cfdd98bb07d75ebaef517bbbe0afc7e481e68873529e21a46ab4"
+    },
+    "benchmarks": {
+      "P1": [
+        0.0,
+        2.3
+      ],
+      "P2": [
+        1.0,
+        2.5
+      ],
+      "P3": [
+        0.2,
+        1.0
+      ],
+      "P4": [
+        0.45,
+        1.0
+      ],
+      "P5": [
+        0.5,
+        0.0
+      ],
+      "P6": [
+        2.0,
+        -0.5
+      ],
+      "P7": [
+        3.2,
+        -1.8
+      ],
+      "P8": [
+        0.0,
+        -1.0
+      ]
+    }
+  },
+  "reference_model": {
+    "path": "data/models/4bf6c421f6be879571c0dbfe184304f284bf225856289a0666f667e08d9641d2.zip",
+    "sha256": "4bf6c421f6be879571c0dbfe184304f284bf225856289a0666f667e08d9641d2",
+    "seed": 43,
+    "decisions": 262144,
+    "training_budget": 262144,
+    "training_protocol": {
+      "id": "chauffeur-main-v1",
+      "environment_version": "classical-first-contact-v1",
+      "observation_version": "scaled-state-6-v1",
+      "reward_version": "capture-time-potential-v1",
+      "configuration_sha256": "90644b7b17622496deb71abff758fb1a426f19ccc10e1b5d018d5113ccc10f55"
+    },
+    "provenance": {
+      "original_path": "data/ppo-clearance-0001/task09-pdl/full-after-07/seed-43/ppo-262144.zip",
+      "settings_path": "data/ppo-clearance-0001/task09-pdl/full-after-07/seed-43/settings.json",
+      "settings_sha256": "97587676b3c097ae6c0a92b4532b9c021ade79354af438dad098fef607d7ae00",
+      "source_fingerprint_path": "data/ppo-clearance-0001/task09-pdl/full-after-07/source-sha256.json",
+      "source_fingerprint_sha256": "3e19d9e91c208ffe2a7ea42b7d814faf97b523ed5b538cb459a3de5bc55d8d54"
+    }
+  }
+}

@@ -87,11 +87,11 @@ def main() -> None:
 
     args.output.mkdir(parents=True)
     references = {
-        "control": evaluate_model(control, starts),
+        "control": evaluate_model(control, starts, clearance=0),
         "heuristic": evaluate_pursuer(heuristic_pursuer, starts, clearance=0),
         "classical": evaluate_pursuer(classical_pursuer, starts, clearance=0),
     }
-    episodes = evaluate_model(candidate, starts)
+    episodes = evaluate_model(candidate, starts, clearance=0)
     for name, results in {"candidate": episodes, **references}.items():
         save_episodes(args.output / f"{name}.csv", results)
     summary = {

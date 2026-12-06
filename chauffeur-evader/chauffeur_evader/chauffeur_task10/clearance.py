@@ -22,7 +22,7 @@ import torch
 from stable_baselines3 import PPO
 
 from chauffeur_evader.chauffeur_benchmarks import BENCHMARKS
-from chauffeur_evader.chauffeur_classical import DEFAULT_CONFIG, Rollout, State, classical_pursuer
+from chauffeur_evader.chauffeur_classical import Rollout, State, classical_pursuer
 from chauffeur_evader.chauffeur_evaluation import (
     EpisodeResult,
     _episode_result,
@@ -32,17 +32,11 @@ from chauffeur_evader.chauffeur_evaluation import (
     compare,
     heuristic_pursuer,
 )
-from chauffeur_evader.chauffeur_task10.common import (
-    NETWORKS,
-    POTENTIAL_SCALE,
-    PPO_SETTINGS,
-    ROOT,
-    SEEDS,
-    STEPS,
-    train,
-)
+from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
+from chauffeur_evader.chauffeur_task10.common import NETWORKS, PPO_SETTINGS, train_main
+from chauffeur_evader.protocol import MAIN, ROOT, Checkpoint, check_budgets, read_json
 
-CLEARANCE = 0.001
+CLEARANCE = MAIN.clearance
 PROTOCOL = ROOT / "experiments/chauffeur-task10-v1/protocol.json"
 OUTPUT_ROOT = ROOT / "data/ppo-clearance-0001"
 ARCHIVE_SEED = 43
@@ -51,25 +45,71 @@ ARCHIVE_SEED = 43
 def load_checkpoint(
     path: Path, expected_hash: str, seed: int, decisions: int, training_budget: int
 ) -> tuple[PPO, dict]:
-    path = path.resolve(strict=True)
-    payload = path.read_bytes()
+    """Load an explicitly selected historical checkpoint with its original PPO settings."""
+    spec = Checkpoint(path.name, expected_hash, seed, decisions, training_budget)
+    return _load_checkpoint(path, spec, {
+        **PPO_SETTINGS, "policy": "MlpPolicy", "net_arch": NETWORKS["wide"],
+    })
+
+
+def load_main_checkpoint(path: Path | None = None) -> tuple[PPO, dict]:
+    reference = ROOT / MAIN.reference_model.path
+    if path is None or path.resolve() == reference.resolve():
+        path, spec = reference, MAIN.reference_model
+    else:
+        path = path.absolute()
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing external PPO checkpoint weights: {path}")
+        manifest_path = path.with_name("manifest.json")
+        try:
+            manifest = read_json(manifest_path)
+            if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
+                raise ValueError("Unsupported training manifest schema_version")
+            MAIN.identity.check(manifest["training_protocol"])
+            entries = [
+                Checkpoint(**entry) for entry in manifest["checkpoints"]
+                if entry["path"] == path.name
+            ]
+            if len(entries) != 1:
+                raise ValueError(f"Expected one checkpoint entry for {path.name}")
+            (spec,) = entries
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"Missing checkpoint manifest: {manifest_path}") from exc
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid checkpoint manifest {manifest_path}: {exc}") from exc
+    check_budgets(tuple(sorted({spec.decisions, spec.training_budget})), MAIN.ppo.n_steps)
+    model, identity = _load_checkpoint(path, spec, asdict(MAIN.ppo))
+    with ChauffeurPPOEnv() as env:
+        if (model.observation_space, model.action_space) != (env.observation_space, env.action_space):
+            raise ValueError(f"Loaded PPO observation or action space does not match: {path}")
+    return model, {**identity, "training_protocol": asdict(MAIN.identity)}
+
+
+def _load_checkpoint(path: Path, spec: Checkpoint, ppo: dict) -> tuple[PPO, dict]:
+    path = path.resolve()
+    try:
+        payload = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Missing external PPO checkpoint weights: {path}") from exc
     digest = sha256(payload).hexdigest()
-    if digest != expected_hash:
-        raise ValueError(f"SHA-256 mismatch: {path}")
-    model = PPO.load(BytesIO(payload), device="cpu")
-    updates = decisions // PPO_SETTINGS["n_steps"] * PPO_SETTINGS["n_epochs"]
-    if (
-        (model.seed, model.num_timesteps, model._total_timesteps, model._n_updates)
-        != (seed, decisions, training_budget, updates)
-        or model.n_envs != 1
-        or model.policy_kwargs["net_arch"] != NETWORKS["wide"]
-        or model.policy_class is not PPO.policy_aliases["MlpPolicy"]
-        or str(model.device) != "cpu"
-        or any(
-            getattr(model, key) != value for key, value in PPO_SETTINGS.items() if key != "device"
-        )
-    ):
-        raise ValueError(f"Loaded PPO metadata does not match the protocol: {path}")
+    if digest != spec.sha256:
+        raise ValueError(f"SHA-256 mismatch for {path}: expected {spec.sha256}, got {digest}")
+    model = PPO.load(BytesIO(payload), device=ppo["device"])
+    expected = {
+        **{key: value for key, value in ppo.items() if key not in ("policy", "net_arch")},
+        "seed": spec.seed,
+        "num_timesteps": spec.decisions,
+        "_total_timesteps": spec.training_budget,
+        "_n_updates": spec.decisions // ppo["n_steps"] * ppo["n_epochs"],
+        "n_envs": 1,
+        "policy_class": PPO.policy_aliases[ppo["policy"]],
+    }
+    for key, value in expected.items():
+        actual = str(model.device) if key == "device" else getattr(model, key, None)
+        if actual != value:
+            raise ValueError(f"Loaded PPO metadata {key} mismatch in {path}: {actual!r} != {value!r}")
+    if model.policy_kwargs.get("net_arch") != ppo["net_arch"]:
+        raise ValueError(f"Loaded PPO metadata net_arch mismatch in {path}")
     return model, {
         "loaded_path": str(path),
         "sha256": digest,
@@ -108,35 +148,30 @@ def run(output: Path, *, smoke: bool) -> None:
     protocol_bytes = PROTOCOL.read_bytes()
     protocol = json.loads(protocol_bytes)
     control = protocol["control"]
-    environment = asdict(DEFAULT_CONFIG)
-    ppo_settings = {**PPO_SETTINGS, "policy": "MlpPolicy", "net_arch": NETWORKS["wide"]}
-    frozen_budgets = (STEPS, 2 * STEPS)
+    environment = asdict(MAIN.game)
+    frozen_budgets = MAIN.training.budgets
     expected = {
-        "architecture": "wide",
-        "reward": "potential",
-        "potential_scale": POTENTIAL_SCALE,
+        "architecture": MAIN.training.architecture,
+        "reward": MAIN.reward.shaping,
+        "potential_scale": MAIN.reward.scale,
         "decisions": frozen_budgets[-1],
-        "ppo": ppo_settings,
+        "ppo": asdict(MAIN.ppo),
         "environment": environment,
-        "torch_threads": 1,
+        "torch_threads": MAIN.training.torch_threads,
     }
-    if any(control[key] != value for key, value in expected.items()) or (
-        tuple(protocol["training_seeds"]["task10"]) != SEEDS
-    ):
-        raise ValueError(f"Training settings differ from {PROTOCOL}")
-    rollout_steps = PPO_SETTINGS["n_steps"]
+    rollout_steps = MAIN.ppo.n_steps
     budgets = (rollout_steps, 2 * rollout_steps) if smoke else frozen_budgets
 
-    tuning = protocol["evaluation"]["tuning"]
-    tuning_path = PROTOCOL.parent / tuning["file"]
+    tuning = MAIN.tuning
+    tuning_path = ROOT / tuning.path
     tuning_bytes = tuning_path.read_bytes()
-    if sha256(tuning_bytes).hexdigest() != tuning["sha256"]:
+    if sha256(tuning_bytes).hexdigest() != tuning.sha256:
         raise ValueError(f"SHA-256 mismatch: {tuning_path}")
     tuning_starts = [
         (float(row["x"]), float(row["y"]))
         for row in csv.DictReader(tuning_bytes.decode("utf-8").splitlines())
     ]
-    if len(tuning_starts) != tuning["count"]:
+    if len(tuning_starts) != tuning.count:
         raise ValueError(f"Wrong number of tuning starts: {tuning_path}")
     starts = {
         "tuning": {
@@ -152,8 +187,9 @@ def run(output: Path, *, smoke: bool) -> None:
     if sha256(archive_bytes).hexdigest() != archive["sha256"]:
         raise ValueError(f"SHA-256 mismatch: {archive_source}")
 
-    torch.set_num_threads(expected["torch_threads"])
-    torch.set_num_interop_threads(expected["torch_threads"])
+    torch.set_num_threads(MAIN.training.torch_threads)
+    if torch.get_num_interop_threads() != MAIN.training.torch_threads:
+        torch.set_num_interop_threads(MAIN.training.torch_threads)
     output.mkdir(parents=True)
     archive_path = output / "archive" / f"seed-{ARCHIVE_SEED}" / "ppo-262144.zip"
     archive_path.parent.mkdir(parents=True)
@@ -214,19 +250,16 @@ def run(output: Path, *, smoke: bool) -> None:
         def evaluate_checkpoint(
             policy: str,
             path: Path,
-            digest: str,
-            seed: int,
-            decisions: int,
-            training_budget: int,
+            loaded: tuple[PPO, dict],
             settings_path: Path,
         ) -> None:
-            model, identity = load_checkpoint(path, digest, seed, decisions, training_budget)
+            model, identity = loaded
             models[policy] = {
                 **identity,
                 "path": str(path.relative_to(output)),
                 "settings": str(settings_path.relative_to(output)),
             }
-            print(f"Evaluate {policy}: {identity['loaded_path']} SHA-256 {digest}", flush=True)
+            print(f"Evaluate {policy}: {identity['loaded_path']} SHA-256 {identity['sha256']}", flush=True)
 
             def predict(_state, _config, observation):
                 action, _ = model.predict(observation, deterministic=True)
@@ -236,7 +269,7 @@ def run(output: Path, *, smoke: bool) -> None:
                 record(
                     policy,
                     dataset,
-                    _ppo_rollouts(predict, cases.values(), DEFAULT_CONFIG, clearance=CLEARANCE),
+                    _ppo_rollouts(predict, cases.values(), MAIN.game, clearance=CLEARANCE),
                 )
 
         for policy, pursuer in (("classical", classical_pursuer), ("heuristic", heuristic_pursuer)):
@@ -245,42 +278,29 @@ def run(output: Path, *, smoke: bool) -> None:
                 record(
                     policy,
                     dataset,
-                    _pursuer_rollouts(pursuer, cases.values(), DEFAULT_CONFIG, clearance=CLEARANCE),
+                    _pursuer_rollouts(pursuer, cases.values(), MAIN.game, clearance=CLEARANCE),
                 )
 
         archive_budget = control["decisions"]
         evaluate_checkpoint(
             "archive-seed-43",
             archive_path,
-            archive["sha256"],
-            ARCHIVE_SEED,
-            archive_budget,
-            archive_budget,
+            load_checkpoint(archive_path, archive["sha256"], ARCHIVE_SEED, archive_budget, archive_budget),
             output / "task10-protocol.json",
         )
         models["archive-seed-43"]["source_path"] = str(archive_source)
         models["archive-seed-43"]["training_clearance"] = 0.0
 
-        for seed in SEEDS:
+        for seed in MAIN.training.seeds:
             print(f"Train seed {seed} from scratch for {budgets[-1]} decisions", flush=True)
             directory = output / f"seed-{seed}"
-            train(
-                directory,
-                seed,
-                control["architecture"],
-                control["reward"],
-                budgets,
-                clearance=CLEARANCE,
-            )
+            train_main(directory, seed, budgets)
             for decisions in budgets:
                 path = directory / f"ppo-{decisions}.zip"
                 evaluate_checkpoint(
                     f"seed-{seed}-ppo-{decisions}",
                     path,
-                    sha256(path.read_bytes()).hexdigest(),
-                    seed,
-                    decisions,
-                    budgets[-1],
+                    load_main_checkpoint(path),
                     directory / "settings.json",
                 )
 
@@ -296,7 +316,7 @@ def run(output: Path, *, smoke: bool) -> None:
             **expected,
             "decisions": budgets[-1],
             "checkpoints": budgets,
-            "seeds": SEEDS,
+            "seeds": MAIN.training.seeds,
             "clearance": CLEARANCE,
         },
         "evaluation": {
@@ -315,7 +335,11 @@ def run(output: Path, *, smoke: bool) -> None:
             "torch_threads": torch.get_num_threads(),
             "torch_interop_threads": torch.get_num_interop_threads(),
         },
-        "inputs": {"protocol_sha256": sha256(protocol_bytes).hexdigest(), "tuning": tuning},
+        "inputs": {
+            "protocol_sha256": sha256(protocol_bytes).hexdigest(),
+            "tuning": {"file": tuning_path.name, "seed": tuning.seed, "count": tuning.count,
+                       "sha256": tuning.sha256},
+        },
         "starts": {dataset: len(cases) for dataset, cases in starts.items()},
         "models": models,
         "outcomes": {

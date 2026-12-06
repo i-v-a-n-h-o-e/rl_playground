@@ -114,7 +114,7 @@ class ChauffeurPPOTests(unittest.TestCase):
         self.assertEqual((run.outcome, run.trajectory[-1].time), ("time_limit", 20.0))
 
     def test_scaled_observations_and_fixed_evader(self) -> None:
-        env = ChauffeurPPOEnv()
+        env = ChauffeurPPOEnv(clearance=0)
         for start in ((1.105240, 2.278470), (6, -8)):
             with self.subTest(start=start):
                 observation, _ = env.reset(options={"state": start})
@@ -134,7 +134,7 @@ class ChauffeurPPOTests(unittest.TestCase):
                 self.assertAlmostEqual(observation[-1], 1 - info["dt"] / env.config.horizon)
 
     def test_positive_axis_crossing_returns_a_new_decision_to_ppo(self) -> None:
-        env = ChauffeurPPOEnv()
+        env = ChauffeurPPOEnv(clearance=0)
         # turn_to_UL with a=0.025, y1=2.3 crosses the axis before dt=0.05.
         env.reset(options={"state": (0.057494026879201826, 2.311782589395382)})
         _, reward, terminated, truncated, info = env.step(np.array([1.0], dtype=np.float32))
@@ -154,7 +154,7 @@ class ChauffeurPPOTests(unittest.TestCase):
         self.assertLess(other["dt"], env.config.dt)
 
     def test_axis_pdl_pedestrian_sees_clipped_actual_steering(self) -> None:
-        env = ChauffeurPPOEnv()
+        env = ChauffeurPPOEnv(clearance=0)
         for action, phi, psi in (
             (8, 1, -2.498091545),
             (-8, -1, 2.498091545),
@@ -166,7 +166,7 @@ class ChauffeurPPOTests(unittest.TestCase):
             self.assertAlmostEqual(info["psi"], psi)
 
     def test_barrier_crossing_does_not_repeat_after_snapping_to_the_curve(self) -> None:
-        env = ChauffeurPPOEnv()
+        env = ChauffeurPPOEnv(clearance=0)
         for side in (-1, 1):
             with self.subTest(side=side):
                 # P1 just before the report's first barrier event.
@@ -184,7 +184,7 @@ class ChauffeurPPOTests(unittest.TestCase):
     def test_unavailable_evader_is_a_separate_outcome_without_capture_bonus(
         self,
     ) -> None:
-        env = ChauffeurPPOEnv()
+        env = ChauffeurPPOEnv(clearance=0)
         env.reset(options={"state": (0, -3)})
         with patch("chauffeur_evader.chauffeur_classical.classical_feedback", return_value=None):
             _, reward, terminated, truncated, info = env.step(np.zeros(1, dtype=np.float32))
@@ -205,7 +205,7 @@ class ChauffeurPPOTests(unittest.TestCase):
         env.close()
 
     def test_representable_large_distance_is_finite(self) -> None:
-        env = ChauffeurPPOEnv()
+        env = ChauffeurPPOEnv(clearance=0)
         start = (1e155, 1e155)
         observation, info = env.reset(options={"state": start})
         self.assertTrue(env.observation_space.contains(observation))
@@ -213,7 +213,7 @@ class ChauffeurPPOTests(unittest.TestCase):
         np.testing.assert_allclose(info["distance"], np.sqrt(2) * 1e155)
 
     def test_reward_and_episode_endings(self) -> None:
-        env = ChauffeurPPOEnv(GameConfig(dt=0.05, horizon=0.12))
+        env = ChauffeurPPOEnv(GameConfig(dt=0.05, horizon=0.12), clearance=0)
         action = np.array([0.0], dtype=np.float32)
         for start, expected_time, expected_flags, reason, expected_return in (
             ((0, 0.34), 0.08, (True, False), "capture", 1 - 0.08 / 0.12),
@@ -240,7 +240,7 @@ class ChauffeurPPOTests(unittest.TestCase):
                     env.step(action)
 
     def test_capture_at_horizon_after_many_steps(self) -> None:
-        env = ChauffeurPPOEnv(GameConfig(dt=0.02, horizon=4.0))
+        env = ChauffeurPPOEnv(GameConfig(dt=0.02, horizon=4.0), clearance=0)
         action = np.array([0.0], dtype=np.float32)
         for start_y, expected_flags, reason, expected_return in (
             (2.3, (True, False), "capture", 0.0),
@@ -258,11 +258,11 @@ class ChauffeurPPOTests(unittest.TestCase):
                 self.assertAlmostEqual(episode_return, expected_return)
 
     def test_gymnasium_and_sb3_contracts(self) -> None:
-        check_gym_env(ChauffeurPPOEnv(), skip_render_check=True)
-        check_sb3_env(ChauffeurPPOEnv())
+        check_gym_env(ChauffeurPPOEnv(clearance=0), skip_render_check=True)
+        check_sb3_env(ChauffeurPPOEnv(clearance=0))
 
     def test_random_rollouts_have_finite_transitions(self) -> None:
-        env = ChauffeurPPOEnv()
+        env = ChauffeurPPOEnv(clearance=0)
         step_limit = 2 * ceil(env.config.horizon / env.config.dt)
         env.action_space.seed(42)
         for seed in range(42, 58):

@@ -9,18 +9,10 @@ import numpy as np
 
 from chauffeur_evader.chauffeur_classical import Rollout, State
 from chauffeur_evader.homicidal_chauffeur import GameConfig
+from chauffeur_evader.protocol import MAIN
 
 # The t = 0 rows of data/chauffeur-report/benchmarks.csv.
-BENCHMARKS: dict[str, State] = {
-    "P1": (0.0, 2.3),
-    "P2": (1.0, 2.5),
-    "P3": (0.2, 1.0),
-    "P4": (0.45, 1.0),
-    "P5": (0.5, 0.0),
-    "P6": (2.0, -0.5),
-    "P7": (3.2, -1.8),
-    "P8": (0.0, -1.0),
-}
+BENCHMARKS: dict[str, State] = dict(MAIN.benchmarks)
 DRIVER_STYLES = {
     "classical": ("Classical", "#24679a", "-"),
     "heuristic": ("Heuristic", "#bb4e17", "--"),

@@ -1,4 +1,4 @@
-"""C: instrument the existing train() for one real run in a new directory."""
+"""C: trace one real run of the main protocol in a new directory."""
 
 import json
 import sys
@@ -8,12 +8,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-import torch
-from reference import digest, fixture, manifest, runtime
+from reference import ROOT, digest, fixture, manifest, runtime
 
 from chauffeur_evader.chauffeur_benchmarks import BENCHMARKS
 from chauffeur_evader.chauffeur_task10 import common
-from chauffeur_evader.chauffeur_task10.clearance import load_checkpoint
+from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
+from chauffeur_evader.protocol import MAIN
 
 BUDGETS = (1024, 2048)
 
@@ -68,8 +68,6 @@ class Trace(common.TrainingSnapshots):
 
 
 def run(output):
-    torch.set_num_threads(1)
-    torch.set_num_interop_threads(1)
     traces = []
 
     def observe(checkpoints):
@@ -77,7 +75,7 @@ def run(output):
         return traces[-1]
 
     with patch.object(common, "TrainingSnapshots", observe):
-        common.train(output, 43, "wide", "potential", BUDGETS, clearance=0.001)
+        common.train_main(output, 43, BUDGETS)
     (trace,) = traces
     assert len(trace.rows) == 2048 and set(trace.weights) == {0, *BUDGETS}
     settings = json.loads((output / "settings.json").read_text())
@@ -85,6 +83,13 @@ def run(output):
     for key in ("torch", "stable_baselines3"):
         expected[key] = settings[key]
     assert settings == expected
+    run_manifest = json.loads((output / "manifest.json").read_text())
+    assert run_manifest["training_protocol"] == asdict(MAIN.identity)
+    assert run_manifest["settings_sha256"] == digest(output / "settings.json")
+    assert run_manifest["source_sha256"] == {
+        path.relative_to(ROOT).as_posix(): digest(path)
+        for path in sorted((ROOT / "chauffeur_evader").rglob("*.py"))
+    }
     arrays = {k: np.asarray([row[k] for row in trace.rows]) for k in trace.rows[0]}
     for step, weights in trace.weights.items():
         arrays.update({f"{step}.{key}": value for key, value in weights.items()})
@@ -97,7 +102,12 @@ def run(output):
     assert report["events"] and report["finished_episodes"]
     for step in BUDGETS:
         path = output / f"ppo-{step}.zip"
-        model, identity = load_checkpoint(path, digest(path), 43, step, 2048)
+        model, identity = load_main_checkpoint(path)
+        assert (identity["seed"], identity["decisions"], identity["training_budget"]) == (
+            43,
+            step,
+            2048,
+        )
         updates = {state["step"].item() for state in model.policy.optimizer.state.values()}
         assert updates == {step // model.batch_size * model.n_epochs}
         weights = parameters(model)
@@ -105,7 +115,7 @@ def run(output):
         for key, value in weights.items():
             np.testing.assert_array_equal(value, trace.weights[step][key])
         assert any(not np.array_equal(v, trace.weights[step - 1024][k]) for k, v in weights.items())
-        runs = common.evaluate_model(model, [(0.0, 0.31), BENCHMARKS["P4"]], clearance=0.001)
+        runs = common.evaluate_model(model, [(0.0, 0.31), BENCHMARKS["P4"]])
         assert len(runs) == 2 and all(r.outcome in ("capture", "time_limit") for r in runs)
         report[str(step)] = {
             "epochs": identity["optimizer_epochs"],

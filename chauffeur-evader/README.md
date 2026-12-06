@@ -183,14 +183,17 @@ EL и SE, обе стороны PDL и безопасный контакт с у
 
 Классический шофёр и эвристика играют против классического пешехода по общему
 протоколу. При недоступном действии исход `unsupported` учитывается отдельно от
-тайм-аута. Для оценки сохранённого агента добавьте `--checkpoint`: оценщик
-загрузит SB3 PPO на CPU и вызовет его детерминированно в те же моменты выбора.
+тайм-аута. Для оценки агента основного протокола укажите `--checkpoint`.
+Оценщик сверит SHA-256, версии протокола и метаданные, затем загрузит SB3 PPO
+на CPU и вызовет его детерминированно в те же моменты выбора. ZIP новой серии
+загружается вместе с её `manifest.json`.
 
 Обычная оценка, включая `--benchmarks`, использует пешехода с зазором
 `--clearance 0.001` при истинном радиусе захвата 0.3. Это первое внешнее
 приближение из [§8 правил стратегии](https://app.notion.com/p/4122971d9e99801991fef28883d7db17).
-Параметр `--dt` задаёт шаг решений. Для воспроизведения опубликованных прогонов
-без зазора укажите `--clearance 0 --dt 0.05`.
+Для воспроизведения опубликованных прогонов без зазора укажите
+`--clearance 0 --dt 0.05`. Произвольный исторический ZIP можно выбрать через
+`--legacy-checkpoint`.
 
 При одном и том же параметре барьера $s$ увеличение радиуса на δ смещает
 линию на δ по нормали в медленную сторону. На защитной линии пешеход проверяет
@@ -220,20 +223,24 @@ EL и SE, обе стороны PDL и безопасный контакт с у
 ```bash
 PYTHONPATH=chauffeur-evader uv run --project .python_env --locked python -m chauffeur_evader.chauffeur_evaluation
 PYTHONPATH=chauffeur-evader uv run --project .python_env --locked python -m chauffeur_evader.chauffeur_evaluation \
-  --checkpoint chauffeur-evader/data/chauffeur_ppo/ppo.zip --output chauffeur-evader/data/chauffeur_comparison
+  --legacy-checkpoint chauffeur-evader/data/chauffeur_ppo/ppo.zip --clearance 0 \
+  --output chauffeur-evader/data/chauffeur_comparison
 ```
 
-Для итогового сравнения трёх шофёров запустите из корня репозитория:
+Для итогового сравнения трёх шофёров передайте путь к эталонному ZIP
+из [основного манифеста](protocols/main.json).
 
 ```bash
 PYTHONPATH=chauffeur-evader .python_env/.venv/bin/python \
-  -m chauffeur_evader.chauffeur_evaluation --audited-ppo \
-  --output chauffeur-evader/data/evaluation-wide-potential-262144-seed-43
+  -m chauffeur_evader.chauffeur_evaluation \
+  --checkpoint chauffeur-evader/data/models/4bf6c421f6be879571c0dbfe184304f284bf225856289a0666f667e08d9641d2.zip \
+  --output chauffeur-evader/data/evaluation-main-seed-43
 ```
 
-`--audited-ppo` берёт checkpoint `wide + potential` с seed 43 на 262 144
-решениях и сверяет его SHA-256 с [протоколом задачи 10](experiments/chauffeur-task10-v1/protocol.json)
-перед запуском игр. Все три шофёра получают одну и ту же сетку из 6 532 стартов.
+Все три шофёра получают одну и ту же сетку из 6 532 стартов.
+Для архивного сравнения `--audited-ppo` выбирает seed 43 из
+[протокола задачи 10](experiments/chauffeur-task10-v1/protocol.json)
+и сверяет его SHA-256 перед играми.
 
 Команда сохраняет в `chauffeur-evader/data/chauffeur_baseline/` следующие файлы. Путь можно
 задать аргументом `--output`.
@@ -322,10 +329,9 @@ model.learn(total_timesteps=128)
 
 Настройки в примере предназначены для проверки интеграции. Агент задаёт
 `phi` в `Box(-1, 1, shape=(1,), dtype=float32)`. В примере пешеход играет с запрошенным зазором 0,001.
-`ChauffeurPPOEnv(clearance=0)` и конструктор без аргументов воспроизводят
-исторический режим. При отдельной оценке checkpoint укажите тот же
-`--clearance` (по умолчанию у оценщика 0,001). Отсутствующее управление завершает эпизод с причиной
-`unsupported`.
+Конструктор без аргументов берёт зазор из основного манифеста.
+`ChauffeurPPOEnv(clearance=0)` воспроизводит исторический режим. Отсутствующее
+управление завершает эпизод с причиной `unsupported`.
 
 Наблюдение `float32` имеет вид `(f(x), f(y), f(r), x/r, y/r, (T-t)/T)`.
 Здесь `f(z) = (2/pi) * atan(z/s)`, а `s` — максимум из модулей границ
@@ -377,11 +383,13 @@ export PYTHONPATH=chauffeur-evader
 
 - **A** запускает pytest, включая curved_PDL, SE, искусственный отказ управления
   и короткие траектории. Без архивных весов пропускаются только два исторических теста.
-- **B** требует внешний ZIP из поля `model.path` манифеста относительно
-  `chauffeur-evader/`. После проверки SHA-256 и параметров модели шесть процессов
+- **B** требует внешний ZIP из поля `reference_model.path` основного манифеста
+  относительно `chauffeur-evader/`. После проверки SHA-256, версий протокола и метаданных
+  модели шесть процессов
   заново считают сетку. Для каждого водителя проверяются порядок, исход и время
   захвата на всех 6 532 стартах. Отсутствие модели или эталона даёт ошибку.
-- **C** обучает с seed 43, загружает и оценивает оба снимка. На исходном стеке
+- **C** обучает с seed 43, записывает отдельный `manifest.json`, загружает
+  и оценивает оба снимка. На исходном стеке
   проверяет все переходы и параметры сети на решениях 0, 1 024 и 2 048.
   На другом стеке автоматически проверяется структура обучения. Для численного
   сравнения остаются `training.npz` и `trace.json` в новом каталоге.
@@ -402,7 +410,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONPATH=chauffeur-
 - `chauffeur-evader/experiments/chauffeur-task10-v1/protocol.json` с параметрами обучения и SHA-256.
 - `chauffeur-evader/experiments/chauffeur-task10-v1/tuning_starts.csv` с 512 стартами в порядке оценки.
 - `chauffeur-evader/data/chauffeur-task10/length-wide-potential/seed-43/ppo-262144.zip` с архивными весами.
-- `chauffeur-evader/chauffeur_evader/chauffeur_benchmarks.py` с координатами P1–P8.
+- `chauffeur-evader/protocols/main.json` с основным протоколом и координатами P1–P8.
 
 Для каждого seed 17, 29 и 43 сценарий запускает один `learn` с нуля на CPU в
 один поток. Он использует `wide + potential` (actor 64×64, critic 32×32,
@@ -411,8 +419,8 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONPATH=chauffeur-
 `seed-N/settings.json`. Оба чекпойнта заново загружаются с диска для
 детерминированной оценки. Все девять политик играют на одних 512 стартах
 и P1–P8 при зазоре 0,001, первом контакте и горизонте 20. Архивный seed 43
-обучался при нулевом зазоре и служит контролем переноса. Отдельная команда
-`chauffeur_evaluation --benchmarks` автоматически выбирает архивный seed 43.
+обучался при нулевом зазоре и служит контролем переноса. Команда
+`chauffeur_evaluation --benchmarks` использует эталон из основного манифеста.
 
 Быстрая проверка использует те же настройки PPO, два бюджета 1 024 и 2 048,
 первые восемь tuning-стартов и все P1–P8. Результаты появятся в

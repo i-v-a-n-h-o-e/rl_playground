@@ -17,7 +17,6 @@ from typing import Literal
 import numpy as np
 
 from chauffeur_evader.chauffeur_classical import (
-    DEFAULT_CONFIG,
     Policy,
     Rollout,
     RolloutPolicy,
@@ -28,10 +27,13 @@ from chauffeur_evader.chauffeur_classical import (
     rollout_feedback,
 )
 from chauffeur_evader.homicidal_chauffeur import GameConfig, is_captured
+from chauffeur_evader.protocol import MAIN
 
-GRID_MIN, GRID_MAX, GRID_SCALE = -40, 40, 10
-TUNING_SEED, TUNING_COUNT = 42, 512
-DEFAULT_CLEARANCE = 0.001
+GRID_SCALE = MAIN.grid.scale
+GRID_MIN = round(MAIN.game.initial_low * GRID_SCALE)
+GRID_MAX = round(MAIN.game.initial_high * GRID_SCALE)
+TUNING_SEED, TUNING_COUNT = MAIN.tuning.seed, MAIN.tuning.count
+DEFAULT_CLEARANCE = MAIN.clearance
 Outcome = Literal["capture", "time_limit", "unsupported"]
 
 
@@ -45,7 +47,7 @@ def heuristic_pursuer(state: State, config: GameConfig) -> float:
 def final_grid() -> list[State]:
     """Return the 0.1-spaced grid on [-4, 4]^2, outside the capture disk."""
     axis = [i / GRID_SCALE for i in range(GRID_MIN, GRID_MAX + 1)]
-    return [(x, y) for y in axis for x in axis if not is_captured((x, y), DEFAULT_CONFIG.beta)]
+    return [(x, y) for y in axis for x in axis if not is_captured((x, y), MAIN.game.beta)]
 
 
 def tuning_starts() -> list[State]:
@@ -56,7 +58,7 @@ def tuning_starts() -> list[State]:
     while len(starts) < TUNING_COUNT:
         x, y = rng.uniform(GRID_MIN / GRID_SCALE, GRID_MAX / GRID_SCALE, size=2)
         state = float(x), float(y)
-        if state not in excluded and not is_captured(state, DEFAULT_CONFIG.beta):
+        if state not in excluded and not is_captured(state, MAIN.game.beta):
             starts.append(state)
             excluded.add(state)
     return starts
@@ -77,7 +79,7 @@ def _episode_result(run: Rollout) -> EpisodeResult:
 def evaluate_pursuer(
     pursuer: Policy,
     starts: Iterable[State],
-    config: GameConfig = DEFAULT_CONFIG,
+    config: GameConfig = MAIN.game,
     *,
     clearance: float = DEFAULT_CLEARANCE,
     rollout: Callable[[Policy, State, GameConfig], Rollout] | None = None,
@@ -114,7 +116,7 @@ def _pursuer_rollouts(
 def evaluate_ppo(
     policy: RolloutPolicy,
     starts: Iterable[State],
-    config: GameConfig = DEFAULT_CONFIG,
+    config: GameConfig = MAIN.game,
     *,
     clearance: float = DEFAULT_CLEARANCE,
 ) -> list[EpisodeResult]:
@@ -134,7 +136,7 @@ def _ppo_rollouts(
     from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
 
     radius = requested_radius(config, clearance)
-    with ChauffeurPPOEnv(config) as env:
+    with ChauffeurPPOEnv(config, clearance=clearance) as env:
         for start in starts:
             yield rollout_feedback(start, env, pursuer=policy, virtual_radius=radius)
 
@@ -276,7 +278,7 @@ def _save_maps(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--dt", type=float, default=DEFAULT_CONFIG.dt)
+    parser.add_argument("--dt", type=float, default=MAIN.game.dt)
     parser.add_argument(
         "--clearance",
         type=float,
@@ -284,12 +286,15 @@ def main() -> None:
         help="pedestrian clearance above beta (0 replays the original protocol)",
     )
     ppo_option = parser.add_mutually_exclusive_group()
-    ppo_option.add_argument("--checkpoint", type=Path, help="also evaluate an SB3 PPO checkpoint")
+    ppo_option.add_argument("--checkpoint", type=Path, help="evaluate a checkpoint of the main protocol")
+    ppo_option.add_argument(
+        "--legacy-checkpoint", type=Path, help="explicitly evaluate an older PPO without a run manifest"
+    )
     ppo_option.add_argument(
         "--audited-ppo", action="store_true", help="evaluate the verified Task 10 checkpoint (seed 43)"
     )
     ppo_option.add_argument(
-        "--benchmarks", action="store_true", help="plot P1–P8 with the verified Task 10 checkpoint"
+        "--benchmarks", action="store_true", help="plot P1–P8 with the main reference checkpoint"
     )
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -297,9 +302,9 @@ def main() -> None:
         "evaluation-benchmarks" if args.benchmarks else "chauffeur_baseline"
     )
 
-    checkpoint = args.checkpoint
+    checkpoint = args.checkpoint or args.legacy_checkpoint
     audited_settings = {}
-    if args.audited_ppo or args.benchmarks:
+    if args.audited_ppo:
         protocol_path = root / "experiments/chauffeur-task10-v1/protocol.json"
         control = json.loads(protocol_path.read_text(encoding="utf-8"))["control"]
         entry = control["checkpoints"]["43"]
@@ -320,7 +325,7 @@ def main() -> None:
     import matplotlib
 
     matplotlib.use("Agg")
-    config = replace(DEFAULT_CONFIG, dt=args.dt)
+    config = replace(MAIN.game, dt=args.dt)
     run_settings = {
         "config": asdict(config),
         "evader": "classical_evader",
@@ -328,10 +333,21 @@ def main() -> None:
         "clearance": args.clearance,
     }
     predict = None
-    if checkpoint is not None:
-        from stable_baselines3 import PPO
+    if checkpoint is not None or args.benchmarks:
+        if args.audited_ppo or args.legacy_checkpoint:
+            from stable_baselines3 import PPO
 
-        model = PPO.load(checkpoint, device="cpu")
+            model = PPO.load(checkpoint, device="cpu")
+        else:
+            from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
+
+            if config != MAIN.game or args.clearance != MAIN.clearance:
+                parser.error("Main protocol checkpoints require the main dt and clearance")
+            try:
+                model, audited_settings = load_main_checkpoint(checkpoint)
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
+            checkpoint = Path(audited_settings["loaded_path"])
 
         def predict(_state, _config, observation):
             action, _ = model.predict(observation, deterministic=True)
