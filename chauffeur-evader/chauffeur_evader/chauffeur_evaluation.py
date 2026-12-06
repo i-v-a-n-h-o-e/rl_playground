@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, replace
 from math import atan2
 from pathlib import Path
 from statistics import mean
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
@@ -28,6 +28,9 @@ from chauffeur_evader.chauffeur_classical import (
 )
 from chauffeur_evader.homicidal_chauffeur import GameConfig, is_captured
 from chauffeur_evader.protocol import MAIN
+
+if TYPE_CHECKING:
+    from stable_baselines3 import PPO
 
 GRID_SCALE = MAIN.grid.scale
 GRID_MIN = round(MAIN.game.initial_low * GRID_SCALE)
@@ -124,6 +127,16 @@ def evaluate_ppo(
     return [
         _episode_result(run) for run in _ppo_rollouts(policy, starts, config, clearance=clearance)
     ]
+
+
+def evaluate_model(
+    model: PPO, starts: list[State], *, clearance: float = MAIN.clearance
+) -> list[EpisodeResult]:
+    def predict(_state, _config, observation):
+        action, _ = model.predict(observation, deterministic=True)
+        return float(action.item())
+
+    return evaluate_ppo(predict, starts, clearance=clearance)
 
 
 def _ppo_rollouts(
@@ -339,7 +352,7 @@ def main() -> None:
 
             model = PPO.load(checkpoint, device="cpu")
         else:
-            from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
+            from chauffeur_evader.checkpoints import load_main_checkpoint
 
             if config != MAIN.game or args.clearance != MAIN.clearance:
                 parser.error("Main protocol checkpoints require the main dt and clearance")

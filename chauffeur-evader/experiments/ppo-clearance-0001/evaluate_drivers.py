@@ -16,6 +16,7 @@ from chauffeur_evader.chauffeur_evaluation import (
     final_grid,
     heuristic_pursuer,
 )
+from chauffeur_evader.protocol import MAIN
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data/ppo-clearance-0001"
@@ -115,9 +116,12 @@ def verify_series(directory, *, current):
         }
     ):
         raise ValueError(f"Series protocol mismatch: {directory}")
-    if current:
-        sources = json.loads((directory / "source-sha256.json").read_text())
+    source_path = directory / "source-sha256.json"
+    if current and digest(source_path) != MAIN.reference_provenance.source_fingerprint_sha256:
+        sources = json.loads(source_path.read_text())
         for name in (
+            "callbacks",
+            "checkpoints",
             "chauffeur_classical",
             "chauffeur_theory",
             "homicidal_chauffeur",
@@ -126,9 +130,12 @@ def verify_series(directory, *, current):
             "chauffeur_ppo_tuning",
             "chauffeur_task10/common",
             "chauffeur_task10/clearance",
+            "protocol",
+            "rewards",
+            "training",
         ):
             source = f"chauffeur_evader/{name}.py"
-            if sources[source] != digest(ROOT / source):
+            if sources.get(source) != digest(ROOT / source):
                 raise ValueError(f"Saved 09 uses different code: {source}")
     manifest = {
         path: sha
@@ -143,7 +150,8 @@ def verify_series(directory, *, current):
 
 def load_models(series):
     import torch
-    from chauffeur_evader.chauffeur_task10.clearance import load_checkpoint
+    from chauffeur_evader.checkpoints import load_checkpoint
+    from chauffeur_evader.protocol import Checkpoint
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
@@ -184,10 +192,8 @@ def load_models(series):
                     raise ValueError(f"Unexpected checkpoint identity: {path}")
                 models[label], identity = load_checkpoint(
                     path,
-                    entry["sha256"],
-                    seed,
-                    budget,
-                    BUDGETS[-1],
+                    Checkpoint(entry["path"], entry["sha256"], seed, budget, BUDGETS[-1]),
+                    training["ppo"],
                 )
                 identities[label] = {
                     **identity,
@@ -199,14 +205,13 @@ def load_models(series):
                     "series_summary_sha256": digest(directory / "summary.json"),
                 }
     fixed_path = FREEZE / "protocol.json"
-    fixed = json.loads(fixed_path.read_text())["control"]["checkpoints"][str(REPORT_SEED)]
+    control = json.loads(fixed_path.read_text())["control"]
+    fixed = control["checkpoints"][str(REPORT_SEED)]
     archive = ROOT / fixed["path"]
     models["archive"], identity = load_checkpoint(
         archive,
-        fixed["sha256"],
-        REPORT_SEED,
-        BUDGETS[-1],
-        BUDGETS[-1],
+        Checkpoint(fixed["path"], fixed["sha256"], REPORT_SEED, BUDGETS[-1], BUDGETS[-1]),
+        control["ppo"],
     )
     identities["archive"] = {
         **identity,

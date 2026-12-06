@@ -14,10 +14,10 @@ from time import perf_counter
 import stable_baselines3
 import torch
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.logger import configure
 from stable_baselines3.common.monitor import Monitor
 
+from chauffeur_evader.callbacks import SHORT_STEP, TrainingDiagnostics
 from chauffeur_evader.chauffeur_classical import DEFAULT_CONFIG, rollout_feedback
 from chauffeur_evader.chauffeur_evaluation import (
     TUNING_SEED,
@@ -29,24 +29,6 @@ from chauffeur_evader.chauffeur_evaluation import (
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
 
 STEPS = 131_072
-SHORT_STEP = 0.001
-
-
-class TrainingDiagnostics(BaseCallback):
-    def __init__(self):
-        super().__init__()
-        self.time = 0.0
-        self.short_steps = 0
-        self.outcomes = Counter()
-
-    def _on_step(self) -> bool:
-        (info,) = self.locals["infos"]
-        dt = info["dt"]
-        self.time += dt
-        self.short_steps += 0 < dt < SHORT_STEP
-        if info["termination_reason"] is not None:
-            self.outcomes[info["termination_reason"]] += 1
-        return True
 
 
 def train(output: Path, seed: int, discount: float) -> Path:
@@ -67,12 +49,7 @@ def train(output: Path, seed: int, discount: float) -> Path:
         model.learn(total_timesteps=STEPS, callback=diagnostics)
         seconds = perf_counter() - started
         model.save(checkpoint)
-    record = {
-        "seconds": seconds,
-        "simulated_time": diagnostics.time,
-        "short_steps": diagnostics.short_steps,
-        "finished_episodes": dict(diagnostics.outcomes),
-    }
+    record = diagnostics.record(seconds)
     (output / "training.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"Trained {STEPS} steps in {seconds:.1f}s: {record}", flush=True)
     return checkpoint

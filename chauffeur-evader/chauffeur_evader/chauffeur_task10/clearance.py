@@ -11,7 +11,6 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict
 from hashlib import sha256
-from io import BytesIO
 from itertools import combinations
 from pathlib import Path
 
@@ -32,92 +31,14 @@ from chauffeur_evader.chauffeur_evaluation import (
     compare,
     heuristic_pursuer,
 )
-from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
-from chauffeur_evader.chauffeur_task10.common import NETWORKS, PPO_SETTINGS, train_main
-from chauffeur_evader.protocol import MAIN, ROOT, Checkpoint, check_budgets, read_json
+from chauffeur_evader.checkpoints import load_checkpoint, load_main_checkpoint
+from chauffeur_evader.protocol import MAIN, ROOT, Checkpoint
+from chauffeur_evader.training import train_main
 
 CLEARANCE = MAIN.clearance
 PROTOCOL = ROOT / "experiments/chauffeur-task10-v1/protocol.json"
 OUTPUT_ROOT = ROOT / "data/ppo-clearance-0001"
 ARCHIVE_SEED = 43
-
-
-def load_checkpoint(
-    path: Path, expected_hash: str, seed: int, decisions: int, training_budget: int
-) -> tuple[PPO, dict]:
-    """Load an explicitly selected historical checkpoint with its original PPO settings."""
-    spec = Checkpoint(path.name, expected_hash, seed, decisions, training_budget)
-    return _load_checkpoint(path, spec, {
-        **PPO_SETTINGS, "policy": "MlpPolicy", "net_arch": NETWORKS["wide"],
-    })
-
-
-def load_main_checkpoint(path: Path | None = None) -> tuple[PPO, dict]:
-    reference = ROOT / MAIN.reference_model.path
-    if path is None or path.resolve() == reference.resolve():
-        path, spec = reference, MAIN.reference_model
-    else:
-        path = path.absolute()
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing external PPO checkpoint weights: {path}")
-        manifest_path = path.with_name("manifest.json")
-        try:
-            manifest = read_json(manifest_path)
-            if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
-                raise ValueError("Unsupported training manifest schema_version")
-            MAIN.identity.check(manifest["training_protocol"])
-            entries = [
-                Checkpoint(**entry) for entry in manifest["checkpoints"]
-                if entry["path"] == path.name
-            ]
-            if len(entries) != 1:
-                raise ValueError(f"Expected one checkpoint entry for {path.name}")
-            (spec,) = entries
-        except FileNotFoundError as exc:
-            raise FileNotFoundError(f"Missing checkpoint manifest: {manifest_path}") from exc
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid checkpoint manifest {manifest_path}: {exc}") from exc
-    check_budgets(tuple(sorted({spec.decisions, spec.training_budget})), MAIN.ppo.n_steps)
-    model, identity = _load_checkpoint(path, spec, asdict(MAIN.ppo))
-    with ChauffeurPPOEnv() as env:
-        if (model.observation_space, model.action_space) != (env.observation_space, env.action_space):
-            raise ValueError(f"Loaded PPO observation or action space does not match: {path}")
-    return model, {**identity, "training_protocol": asdict(MAIN.identity)}
-
-
-def _load_checkpoint(path: Path, spec: Checkpoint, ppo: dict) -> tuple[PPO, dict]:
-    path = path.resolve()
-    try:
-        payload = path.read_bytes()
-    except FileNotFoundError as exc:
-        raise FileNotFoundError(f"Missing external PPO checkpoint weights: {path}") from exc
-    digest = sha256(payload).hexdigest()
-    if digest != spec.sha256:
-        raise ValueError(f"SHA-256 mismatch for {path}: expected {spec.sha256}, got {digest}")
-    model = PPO.load(BytesIO(payload), device=ppo["device"])
-    expected = {
-        **{key: value for key, value in ppo.items() if key not in ("policy", "net_arch")},
-        "seed": spec.seed,
-        "num_timesteps": spec.decisions,
-        "_total_timesteps": spec.training_budget,
-        "_n_updates": spec.decisions // ppo["n_steps"] * ppo["n_epochs"],
-        "n_envs": 1,
-        "policy_class": PPO.policy_aliases[ppo["policy"]],
-    }
-    for key, value in expected.items():
-        actual = str(model.device) if key == "device" else getattr(model, key, None)
-        if actual != value:
-            raise ValueError(f"Loaded PPO metadata {key} mismatch in {path}: {actual!r} != {value!r}")
-    if model.policy_kwargs.get("net_arch") != ppo["net_arch"]:
-        raise ValueError(f"Loaded PPO metadata net_arch mismatch in {path}")
-    return model, {
-        "loaded_path": str(path),
-        "sha256": digest,
-        "seed": model.seed,
-        "decisions": model.num_timesteps,
-        "training_budget": model._total_timesteps,
-        "optimizer_epochs": model._n_updates,
-    }
 
 
 def write_comparisons(
@@ -285,7 +206,11 @@ def run(output: Path, *, smoke: bool) -> None:
         evaluate_checkpoint(
             "archive-seed-43",
             archive_path,
-            load_checkpoint(archive_path, archive["sha256"], ARCHIVE_SEED, archive_budget, archive_budget),
+            load_checkpoint(
+                archive_path,
+                Checkpoint(archive["path"], archive["sha256"], ARCHIVE_SEED, archive_budget, archive_budget),
+                control["ppo"],
+            ),
             output / "task10-protocol.json",
         )
         models["archive-seed-43"]["source_path"] = str(archive_source)

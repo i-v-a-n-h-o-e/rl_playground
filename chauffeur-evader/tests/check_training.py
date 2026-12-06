@@ -8,12 +8,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from reference import ROOT, digest, fixture, manifest, runtime
-
+from chauffeur_evader import training
+from chauffeur_evader.callbacks import TrainingSnapshots
 from chauffeur_evader.chauffeur_benchmarks import BENCHMARKS
-from chauffeur_evader.chauffeur_task10 import common
-from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
+from chauffeur_evader.chauffeur_evaluation import evaluate_model
+from chauffeur_evader.checkpoints import load_main_checkpoint
 from chauffeur_evader.protocol import MAIN
+from reference import ROOT, digest, fixture, manifest, runtime
 
 BUDGETS = (1024, 2048)
 
@@ -22,7 +23,7 @@ def parameters(model):
     return {k: v.detach().cpu().numpy().copy() for k, v in model.policy.named_parameters()}
 
 
-class Trace(common.TrainingSnapshots):
+class Trace(TrainingSnapshots):
     def _on_rollout_start(self):
         super()._on_rollout_start()
         if not self.num_timesteps:
@@ -70,12 +71,12 @@ class Trace(common.TrainingSnapshots):
 def run(output):
     traces = []
 
-    def observe(checkpoints):
-        traces.append(Trace(checkpoints))
+    def observe(checkpoints, *, stop_on_unsupported):
+        traces.append(Trace(checkpoints, stop_on_unsupported=stop_on_unsupported))
         return traces[-1]
 
-    with patch.object(common, "TrainingSnapshots", observe):
-        common.train_main(output, 43, BUDGETS)
+    with patch.object(training, "TrainingSnapshots", observe):
+        training.train_main(output, 43, BUDGETS)
     (trace,) = traces
     assert len(trace.rows) == 2048 and set(trace.weights) == {0, *BUDGETS}
     settings = json.loads((output / "settings.json").read_text())
@@ -95,6 +96,7 @@ def run(output):
         arrays.update({f"{step}.{key}": value for key, value in weights.items()})
     report = json.loads((output / "training.json").read_text())
     del report["seconds"]
+    assert report.pop("unsupported") == 0 and "first_unsupported" not in report
     assert report["finished_episodes"] == dict(Counter(filter(None, arrays["reason"])))
     assert report["simulated_time"] == sum(arrays["dt"])
     assert report["short_steps"] == sum(0 < dt < 0.001 for dt in arrays["dt"])
@@ -115,7 +117,7 @@ def run(output):
         for key, value in weights.items():
             np.testing.assert_array_equal(value, trace.weights[step][key])
         assert any(not np.array_equal(v, trace.weights[step - 1024][k]) for k, v in weights.items())
-        runs = common.evaluate_model(model, [(0.0, 0.31), BENCHMARKS["P4"]])
+        runs = evaluate_model(model, [(0.0, 0.31), BENCHMARKS["P4"]])
         assert len(runs) == 2 and all(r.outcome in ("capture", "time_limit") for r in runs)
         report[str(step)] = {
             "epochs": identity["optimizer_epochs"],

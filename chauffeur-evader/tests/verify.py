@@ -15,6 +15,7 @@ from reference import ROOT, digest, fixture, manifest, ordered_hash
 from chauffeur_evader.chauffeur_classical import classical_pursuer
 from chauffeur_evader.chauffeur_evaluation import (
     EpisodeResult,
+    evaluate_model,
     evaluate_pursuer,
     final_grid,
     heuristic_pursuer,
@@ -48,7 +49,7 @@ def expected_grid(starts):
 
 
 def check_protocol(spec):
-    from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
+    from chauffeur_evader.checkpoints import load_main_checkpoint
 
     model = spec["model"]
     reference = MAIN.reference_model
@@ -85,7 +86,7 @@ def check_protocol(spec):
 def load_worker():
     import torch
 
-    from chauffeur_evader.chauffeur_task10.clearance import load_main_checkpoint
+    from chauffeur_evader.checkpoints import load_main_checkpoint
 
     global policy
     torch.set_num_threads(MAIN.training.torch_threads)
@@ -94,8 +95,6 @@ def load_worker():
 
 
 def evaluate_batch(starts):
-    from chauffeur_evader.chauffeur_task10.common import evaluate_model
-
     return {
         "classical": evaluate_pursuer(classical_pursuer, starts),
         "heuristic": evaluate_pursuer(heuristic_pursuer, starts),

@@ -6,7 +6,7 @@ from math import hypot
 import numpy as np
 
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
-from chauffeur_evader.chauffeur_task10.common import PotentialRewardEnv
+from chauffeur_evader.rewards import PotentialRewardEnv
 from chauffeur_evader.homicidal_chauffeur import GameConfig
 
 

@@ -2,20 +2,20 @@
 
 import json
 from dataclasses import asdict
+from shutil import copyfile
 
 import pytest
+from chauffeur_evader import checkpoints
+from chauffeur_evader.chauffeur_evaluation import EpisodeResult
+from chauffeur_evader.protocol import MAIN, MAIN_PATH, load_protocol, read_json
+from chauffeur_evader.rewards import main_training_env
 from reference import digest, manifest
 from stable_baselines3 import PPO
 from verify import check_protocol, compare_driver
 
-from chauffeur_evader.chauffeur_evaluation import EpisodeResult
-from chauffeur_evader.chauffeur_task10 import clearance
-from chauffeur_evader.chauffeur_task10.common import main_training_env
-from chauffeur_evader.protocol import MAIN, MAIN_PATH, load_protocol, read_json
-
 
 def test_model_preflight(tmp_path, monkeypatch):
-    monkeypatch.setattr(clearance, "ROOT", tmp_path)
+    monkeypatch.setattr(checkpoints, "ROOT", tmp_path)
     spec = manifest()
     path = tmp_path / MAIN.reference_model.path
     with pytest.raises(FileNotFoundError, match="Missing external PPO checkpoint weights"):
@@ -51,7 +51,7 @@ def test_run_checkpoint_compatibility_and_identity(tmp_path):
 
     sidecar = tmp_path / "manifest.json"
     with pytest.raises(FileNotFoundError, match="Missing checkpoint manifest"):
-        clearance.load_main_checkpoint(path)
+        checkpoints.load_main_checkpoint(path)
     protocol = asdict(MAIN.identity)
     checkpoint = {
         "path": path.name,
@@ -74,17 +74,26 @@ def test_run_checkpoint_compatibility_and_identity(tmp_path):
     ):
         write(identity={**protocol, field: "wrong"})
         with pytest.raises(ValueError, match=field):
-            clearance.load_main_checkpoint(path)
+            checkpoints.load_main_checkpoint(path)
     write(entry={**checkpoint, "sha256": "0" * 64})
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        clearance.load_main_checkpoint(path)
+        checkpoints.load_main_checkpoint(path)
     write(entry={**checkpoint, "seed": 44})
     with pytest.raises(ValueError, match="PPO metadata seed"):
-        clearance.load_main_checkpoint(path)
+        checkpoints.load_main_checkpoint(path)
     write()
-    _, identity = clearance.load_main_checkpoint(path)
+    _, identity = checkpoints.load_main_checkpoint(path)
     assert identity["training_protocol"] == protocol
     assert identity["sha256"] == checkpoint["sha256"]
+    renamed = path.rename(tmp_path / "renamed.zip")
+    _, same_run = checkpoints.load_main_checkpoint(renamed)
+    assert same_run == {**identity, "loaded_path": str(renamed.resolve())}
+
+    moved = tmp_path / "elsewhere" / "copied.zip"
+    moved.parent.mkdir()
+    copyfile(renamed, moved)
+    _, relocated = checkpoints.load_main_checkpoint(moved, manifest_path=sidecar)
+    assert relocated == {**identity, "loaded_path": str(moved.resolve())}
 
 
 def test_grid_requires_each_ordered_pair_and_time(capsys):

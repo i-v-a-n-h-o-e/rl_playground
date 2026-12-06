@@ -1,11 +1,11 @@
 """Replay fixed decisions through the evaluation, base PPO and shaped training steps."""
 
+import csv
 import json
+from math import hypot
 
 import numpy as np
 import pytest
-from reference import fixture, manifest, ordered_hash
-
 from chauffeur_evader import chauffeur_classical as classical
 from chauffeur_evader.chauffeur_benchmarks import BENCHMARKS
 from chauffeur_evader.chauffeur_evaluation import (
@@ -16,8 +16,10 @@ from chauffeur_evader.chauffeur_evaluation import (
     heuristic_pursuer,
 )
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
-from chauffeur_evader.chauffeur_task10.common import main_training_env
 from chauffeur_evader.protocol import MAIN
+from chauffeur_evader.rewards import main_training_env
+from chauffeur_evader.training import train_main
+from reference import fixture, manifest, ordered_hash
 
 
 def test_frozen_transitions():
@@ -142,3 +144,31 @@ def test_unavailable_course_is_unknown(monkeypatch):
             0,
             None,
         )
+
+
+def test_main_training_records_unsupported_before_stopping(tmp_path, monkeypatch):
+    monkeypatch.setattr(classical.Feedback, "response", lambda self, phi: None)
+    output = tmp_path / "unsupported"
+    with pytest.raises(RuntimeError, match=r"decision 1: unsupported.*training\.json"):
+        train_main(output, 43, (MAIN.ppo.n_steps, 2 * MAIN.ppo.n_steps))
+
+    report = json.loads((output / "training.json").read_text())
+    assert report["unsupported"] == 1
+    assert report["finished_episodes"] == {"unsupported": 1}
+    assert report["short_steps"] == report["simulated_time"] == 0
+    failure = report["first_unsupported"]
+    assert (failure["decision"], failure["actual_dt"], failure["elapsed_time"]) == (1, 0, 0)
+    assert (failure["step_count"], failure["psi"], failure["event"]) == (0, None, None)
+
+    with main_training_env() as env:
+        env.reset(seed=43)
+        np.testing.assert_array_equal(failure["state"], env.state)
+        _, reward, terminated, truncated, _ = env.step([failure["phi"]])
+        assert (terminated, truncated) == (True, False)
+        assert reward == -0.1 / (1 + (hypot(*failure["state"]) - 0.3) / 4)
+    with (output / "training.monitor.csv").open() as file:
+        next(file)  # Monitor metadata
+        (episode,) = csv.DictReader(file)
+        assert (int(episode["l"]), float(episode["r"])) == (1, round(reward, 6))
+    assert not list(output.glob("*.zip"))
+    assert not (output / "manifest.json").exists()
