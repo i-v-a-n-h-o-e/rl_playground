@@ -1,0 +1,143 @@
+"""Replay fixed decisions through the evaluation, base PPO and shaped training steps."""
+
+import json
+
+import numpy as np
+import pytest
+from reference import fixture, manifest, ordered_hash
+
+from chauffeur_evader import chauffeur_classical as classical
+from chauffeur_evader.chauffeur_benchmarks import BENCHMARKS
+from chauffeur_evader.chauffeur_evaluation import (
+    EpisodeResult,
+    _ppo_rollouts,
+    evaluate_ppo,
+    evaluate_pursuer,
+    heuristic_pursuer,
+)
+from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
+from chauffeur_evader.chauffeur_task10.common import PotentialRewardEnv
+
+
+def test_frozen_transitions():
+    cases = json.loads(fixture("short.json").read_text())
+    spec = manifest()
+    starts = [(name, case["start"], case["time"]) for name, case in cases.items()]
+    assert ordered_hash(starts) == spec["short_starts_sha256"]
+    assert {k: tuple(cases[k]["start"]) for k in BENCHMARKS} == BENCHMARKS
+    tol = spec["absolute_tolerance"]
+
+    # Reuse each adapter across starts, including after a reduced or deferred radius.
+    for path, env in (
+        ("evaluation", ChauffeurPPOEnv()),
+        ("base", ChauffeurPPOEnv(clearance=0.001)),
+        ("shaped", PotentialRewardEnv(clearance=0.001)),
+    ):
+        assert env.action_space.shape == (1,) and env.action_space.dtype == np.float32
+        assert env.observation_space.shape == (6,)
+        for name, case in cases.items():
+            obs, info = env.reset(options={"state": case["start"]})
+            episode = classical.FeedbackEpisode(0.301) if path == "evaluation" else env._episode
+            assert episode.virtual_radius is None and episode.requested_radius == 0.301
+            assert (info["elapsed_time"], info["step_count"], info["termination_reason"]) == (
+                0,
+                0,
+                None,
+            )
+            np.testing.assert_array_equal(info["state"], case["start"])
+            assert env.observation_space.contains(obs) and obs.dtype == np.float32
+            np.testing.assert_allclose(obs, case["reset_obs"], atol=tol["observation"], rtol=0)
+            # Place the last two probes near the real T=20 without changing reward scaling.
+            env.elapsed_time = case["time"]
+            for index, expected in enumerate(case["steps"], 1):
+                where = (path, name, index)
+                action = [expected["action"]]
+                if path == "evaluation":
+                    obs, reward, end, trunc, info = episode.step(env, action)
+                    # The raw episode marks a deadline truncated and emits no PPO reward.
+                    deadline = expected["termination_reason"] == "time_limit"
+                    assert (end, trunc) == (expected["terminated"] and not deadline, deadline), (
+                        where
+                    )
+                    assert reward == 0, where
+                else:
+                    obs, reward, end, trunc, info = env.step(action)
+                    assert (end, trunc) == (expected["terminated"], expected["truncated"]), where
+                    assert reward == pytest.approx(expected[path], abs=tol["step"]), where
+                assert info["termination_reason"] != "unsupported", where
+                for key in ("event", "axis_crossing", "step_count", "termination_reason"):
+                    assert info[key] == expected[key], (where, key)
+                assert info["state"].dtype == np.float64
+                assert obs.dtype == np.float32 and env.observation_space.contains(obs)
+                np.testing.assert_allclose(
+                    obs, expected["obs"], atol=tol["observation"], rtol=0, err_msg=str(where)
+                )
+                for key in ("state", "distance", "elapsed_time", "dt", "phi", "psi"):
+                    assert info[key] == pytest.approx(expected[key], abs=tol["step"]), (where, key)
+                assert episode.virtual_radius == pytest.approx(
+                    expected["radius"], abs=tol["step"]
+                ), where
+
+
+@pytest.mark.parametrize(
+    ("name", "case"),
+    [
+        (name, case)
+        for name, case in json.loads(fixture("short.json").read_text()).items()
+        if not case["time"]
+    ],  # The rollout loop always starts at t=0.
+)
+def test_evaluation_replays_decisions(name, case):
+    """Check the actual rollout loop, including observations delivered to the driver."""
+    tol = manifest()["absolute_tolerance"]
+    steps = case["steps"]
+    seen = []
+
+    def driver(state, config, obs):
+        i = len(seen)
+        seen.append(obs)
+        return steps[i]["action"] if i < len(steps) else heuristic_pursuer(state, config)
+
+    (run,) = _ppo_rollouts(
+        driver, [tuple(case["start"])], classical.DEFAULT_CONFIG, clearance=0.001
+    )
+    assert run.outcome in ("capture", "time_limit"), name
+    assert len(seen) >= len(steps)
+    for i, row in enumerate(steps):
+        before = steps[i - 1]["obs"] if i else case["reset_obs"]
+        np.testing.assert_allclose(seen[i], before, atol=tol["observation"], rtol=0)
+        point = run.trajectory[i + 1]
+        assert point.event == row["event"], (name, i)
+        assert (*point.state, point.time, point.phi, point.psi) == pytest.approx(
+            (*row["state"], row["elapsed_time"], row["phi"], row["psi"]), abs=tol["step"]
+        ), (name, i)
+        if row["terminated"]:
+            assert (run.outcome, len(seen)) == (row["termination_reason"], i + 1)
+
+
+def test_benchmark_rollouts_resolve():
+    starts = list(BENCHMARKS.values())
+    for driver in (classical.classical_pursuer, heuristic_pursuer):
+        results = evaluate_pursuer(driver, starts, clearance=0.001)
+        assert [r.start for r in results] == starts
+        assert all(r.outcome in ("capture", "time_limit") for r in results)
+
+
+def test_unavailable_course_is_unknown(monkeypatch):
+    monkeypatch.setattr(classical.Feedback, "response", lambda self, phi: None)
+    start = (0.45, 1.0)
+    unknown = [EpisodeResult(start, "unsupported", None)]
+    assert evaluate_pursuer(heuristic_pursuer, [start], clearance=0.001) == unknown
+    assert evaluate_ppo(lambda *_: 1, [start], clearance=0.001) == unknown
+    with ChauffeurPPOEnv(clearance=0.001) as env:
+        before, _ = env.reset(options={"state": start})
+        obs, reward, end, trunc, info = env.step([1])
+        np.testing.assert_array_equal(obs, before)
+        np.testing.assert_array_equal(info["state"], start)
+        assert (end, trunc, reward, info["termination_reason"]) == (True, False, 0, "unsupported")
+        assert (info["dt"], info["elapsed_time"], info["step_count"], info["psi"]) == (
+            0,
+            0,
+            0,
+            None,
+        )

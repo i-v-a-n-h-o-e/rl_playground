@@ -1,6 +1,6 @@
 # Задача 09 · Аудит полного запуска 08 с зазором 0,001
 
-**Передача в 07.** На tuning-старте № 22 среда останавливается на кривой линии рассеяния `curved_PDL`, но при следующем решении пешеход выбирает курс к контакту при обоих знаках руля. На положительном руле ошибка составляет около 2,015 рад. Случай воспроизводится за два шага. Короткая проверка сценария выявила ещё одну ошибку вблизи защитного барьера. На SE пешеход теряет доступный курс и завершает эпизод как unsupported. Изменение обучения отложено до исправления соперника. Исторический контроль для 10 — новый seed 43 из 08, 262 144 решения, SHA-256 `0b2c30e6322cbe38c18f1c9a9e5fd75d6341bd64343690a2b93eadbc348aa663`. Независимые 2 048 стартов зарезервированы для подтверждения. [Регрессия для 07](../experiments/ppo-clearance-0001/task07_pdl_repro.py)
+**Передача в 07.** На tuning-старте № 22 среда останавливается на кривой линии рассеяния `curved_PDL`, но при следующем решении пешеход выбирает курс к контакту при обоих знаках руля. На положительном руле ошибка составляет около 2,015 рад. Случай воспроизводится за два шага. Короткая проверка сценария выявила ещё одну ошибку вблизи защитного барьера. На SE пешеход теряет доступный курс и завершает эпизод как unsupported. Изменение обучения отложено до исправления соперника. Исторический контроль для 10 — новый seed 43 из 08, 262 144 решения, SHA-256 `0b2c30e6322cbe38c18f1c9a9e5fd75d6341bd64343690a2b93eadbc348aa663`. Независимые 2 048 стартов зарезервированы для подтверждения. [Регрессия для 07](../tests/test_pdl_repro.py)
 
 ## Какие результаты проверены
 
@@ -105,7 +105,7 @@
 
 ```bash
 PYTHONPATH=chauffeur-evader .python_env/.venv/bin/python -m pytest -q \
-  chauffeur-evader/experiments/ppo-clearance-0001/task07_pdl_repro.py
+  chauffeur-evader/tests/test_pdl_repro.py
 ```
 
 Полный сценарий сначала выполняет обе регрессии, затем запускает обучение, загружает сохранённые ZIP для оценки, сверяет файлы по SHA-256 и строит мини-отчёт по записанному на диск результату. Входы относительно корня приведены ниже.
@@ -132,7 +132,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONPATH=chauffeur-
 
 **Фраза для агента 07**
 
-> Возьми две регрессии из `chauffeur-evader/experiments/ppo-clearance-0001/task07_pdl_repro.py` и разбор в `chauffeur-evader/docs/chauffeur-task09-clearance.md`. В `chauffeur-evader/data/ppo-clearance-0001/full/trajectories.csv.gz` прочитай tuning № 22, heuristic, решения 60–62. В `chauffeur-evader/data/ppo-clearance-0001/task09-pdl/smoke-03/` открой episodes.csv и trajectories.csv.gz для P1, seed-43-ppo-2048, решения 567–568. Согласуй локализацию curved_PDL с выбором курса по фактическому рулю и классификацию стороны барьера на SE, проверь P1 и P4 и запусти полный сценарий из раздела «Запуск после исправления». Для передачи в 10 открой `chauffeur-evader/data/ppo-clearance-0001/task09-pdl/full-after-07/`, прочитай report.md, summary.json.models и models.sha256, затем episodes.csv, paired_capture_times.csv и траектории P1–P8. Сверь с исходным full/. Для выбора используй только tuning, 2 048 независимых стартов оставь до подтверждения.
+> Возьми две регрессии из `chauffeur-evader/tests/test_pdl_repro.py` и разбор в `chauffeur-evader/docs/chauffeur-task09-clearance.md`. В `chauffeur-evader/data/ppo-clearance-0001/full/trajectories.csv.gz` прочитай tuning № 22, heuristic, решения 60–62. В `chauffeur-evader/data/ppo-clearance-0001/task09-pdl/smoke-03/` открой episodes.csv и trajectories.csv.gz для P1, seed-43-ppo-2048, решения 567–568. Согласуй локализацию curved_PDL с выбором курса по фактическому рулю и классификацию стороны барьера на SE, проверь P1 и P4 и запусти полный сценарий из раздела «Запуск после исправления». Для передачи в 10 открой `chauffeur-evader/data/ppo-clearance-0001/task09-pdl/full-after-07/`, прочитай report.md, summary.json.models и models.sha256, затем episodes.csv, paired_capture_times.csv и траектории P1–P8. Сверь с исходным full/. Для выбора используй только tuning, 2 048 независимых стартов оставь до подтверждения.
 
 ## Серия 09 после исправления среды
 

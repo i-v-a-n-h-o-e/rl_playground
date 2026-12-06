@@ -1,0 +1,165 @@
+{
+  "protocol": "first_contact / classical / clearance=0.001 (stage 1)",
+  "source_commit": "c7d7ff1e4392d329158c39af30b2a62e99c25bc4",
+  "source_sha256": {
+    "chauffeur_evader/chauffeur_classical.py": "56044d904c8ed1b1aefe5e32382df521db1bd0abb23dc777e908f73b712df022",
+    "chauffeur_evader/chauffeur_theory.py": "44b4fdd2fd1885d2b06ff740627c81cc91f55afeebe64cadae2d012cf3831530",
+    "chauffeur_evader/homicidal_chauffeur.py": "f2826d83712b8140bfd6361cd43247feddb736cca9f06a721d2b28f2be191e99",
+    "chauffeur_evader/chauffeur_ppo.py": "d716f674854ea2d2315adbf5e5024b8b072f45b64760c3f7132307492daa3e1e",
+    "chauffeur_evader/chauffeur_evaluation.py": "04967cf1660dfc5546888af927ed124f2824abbcbd3d6175e639db6238c576a8",
+    "chauffeur_evader/chauffeur_benchmarks.py": "f126361115f45e7ae559fb2e40a713a116488de037033a3e0d46f8f925dfd460",
+    "chauffeur_evader/chauffeur_ppo_tuning.py": "27b6bc0fe2014a4a4db5db052818c29536e86df4c0c89c9920d54f301095e2b6",
+    "chauffeur_evader/chauffeur_task10/common.py": "fd8be38706d9542b03084a06f95c3e80aff6391cd5b6d447eef87b405a420bdb",
+    "chauffeur_evader/chauffeur_task10/clearance.py": "0d6686624baa6b61793e2ff39bebd14b4de4c97812f9f4177cc8a890acd92cf1"
+  },
+  "runtime": {
+    "python": "3.12.13",
+    "platform": "macOS-15.7.9-arm64-arm-64bit",
+    "numpy": "1.26.4",
+    "gymnasium": "1.3.0",
+    "stable-baselines3": "2.9.2",
+    "torch": "2.13.0"
+  },
+  "model": {
+    "path": "data/ppo-clearance-0001/task09-pdl/full-after-07/seed-43/ppo-262144.zip",
+    "sha256": "4bf6c421f6be879571c0dbfe184304f284bf225856289a0666f667e08d9641d2",
+    "seed": 43,
+    "decisions": 262144,
+    "settings_path": "data/ppo-clearance-0001/task09-pdl/full-after-07/seed-43/settings.json",
+    "settings_sha256": "97587676b3c097ae6c0a92b4532b9c021ade79354af438dad098fef607d7ae00"
+  },
+  "settings": {
+    "seed": 43,
+    "budgets": [
+      131072,
+      262144
+    ],
+    "architecture": "wide",
+    "reward": "potential",
+    "ppo": {
+      "device": "cpu",
+      "n_steps": 1024,
+      "gamma": 0.99,
+      "batch_size": 64,
+      "n_epochs": 10,
+      "learning_rate": 0.0003,
+      "gae_lambda": 0.95,
+      "ent_coef": 0.0,
+      "policy": "MlpPolicy",
+      "net_arch": {
+        "pi": [
+          64,
+          64
+        ],
+        "vf": [
+          32,
+          32
+        ]
+      }
+    },
+    "environment": {
+      "gamma": 0.5,
+      "beta": 0.3,
+      "dt": 0.05,
+      "horizon": 20.0,
+      "initial_low": -4.0,
+      "initial_high": 4.0
+    },
+    "clearance": 0.001,
+    "stable_baselines3": "2.9.2",
+    "torch": "2.13.0",
+    "torch_threads": 1,
+    "tuning_seed": 42
+  },
+  "training_seeds": [
+    17,
+    29,
+    43
+  ],
+  "potential_scale": 0.1,
+  "report_check": {
+    "path": "data/ppo-clearance-0001/task09-driver-report/episodes.csv",
+    "sha256": "a4cac2baff9ac8459efc2047a9a979a90d74f62b99ee824540889f326e5a1a0a",
+    "manifest_sha256": "ec47dce170542ba76ba5ac0b8b1ca881236a1541ca778b3833f915266f609a09",
+    "policy_alias": {
+      "new": "ppo"
+    },
+    "pairs": 19596,
+    "disagreements": 0,
+    "max_abs_capture_time_error": 0
+  },
+  "grid_starts_sha256": "cdff0efa4dd3833a93613dfc49d176666b06728bb9d470041683b41213da5b48",
+  "short_starts_sha256": "d9a0cd33cd7109c57c2688682b4af55e44a241da441c09b211c103c0a4373013",
+  "fixtures_sha256": {
+    "grid.csv.gz": "8c0c7ab2a62dcbec9413df64b77883ad0757b060bf8e4ca1830f6c779a35d767",
+    "short.json": "0bcbeb58fdac96b9332b0e83bd4b3233a4804c754f02a5f92da22fc2029c702e",
+    "training.npz": "f6bd9c1443e9adf61da6ed7ece3d7a8f7900142133337435fcda6fcc1c7c3b13"
+  },
+  "absolute_tolerance": {
+    "step": 1e-12,
+    "observation": 1.2e-07,
+    "capture_time": 1e-10
+  },
+  "semantics": {
+    "hashes": "SHA-256 of file bytes. Ordered starts use compact JSON (comma and colon, UTF-8, no newline), grid [x,y], short [name,[x,y],time]. Source hashes describe provenance only.",
+    "grid": "Driver then y then x, step 0.1 outside the closed disk. One row per pair. Deterministic PPO. Outcome capture has first true contact time in model units, time_limit has empty time. Unsupported is forbidden.",
+    "short": "P1-P8 use five recorded heuristic actions. Other probes use scripted actions. reset_obs precedes setting elapsed time to time (deadline probes only). Steps are ordered decisions. action is requested, phi clipped, psi initial course, dt actual duration, state and elapsed_time on arrival, radius effective after choice (null if deferred). Event, axis_crossing, step_count and termination_reason are exact. Unfinished prefixes have null reason.",
+    "observation": "float32 [f(x),f(y),f(r),x/r,y/r,(20-t)/20], f(z)=2 atan(z/4)/pi. Internal state float64.",
+    "rewards": "base = capture - dt/20. shaped adds 0.99 Phi(next) - Phi(current) per decision, Phi=0.1/(1+(r-0.3)/4), zero at termination. PPO terminated includes deadline, truncated false. Raw evaluation step has zero reward and truncates only at deadline.",
+    "tolerance": "Absolute only, no relative slack. Short float64 steps allow roundoff at the clock resolution (1e-12), far below the shortest sampled event (~3e-7). Grid times allow accumulated rounding over hundreds of decisions (1e-10). Bounded observations allow one float32 epsilon at unit scale. Starts, ordering and discrete fields are exact.",
+    "training": "Seed 43, one learn to 2048. NPZ keys <decision>.<parameter> are named policy tensors before learning and after each update. Other arrays follow all 2048 decisions in order. obs precedes the raw sampled action, phi is applied, next_obs includes terminal observations before automatic reset. reward is the float32 buffer reward. Empty event/reason means none. epochs is cumulative SB3 _n_updates. Compare arrays exactly on the recorded stack, inspect numeric drift separately across platforms. ZIP bytes are not a training target."
+  },
+  "short_training": {
+    "simulated_time": 101.24999999999575,
+    "short_steps": 0,
+    "finished_episodes": {
+      "time_limit": 5
+    },
+    "events": {
+      "axis": 40,
+      "EL": 3
+    },
+    "1024": {
+      "epochs": 10,
+      "evaluation": [
+        {
+          "start": [
+            0.0,
+            0.31
+          ],
+          "outcome": "capture",
+          "capture_time": 0.020000013710136957
+        },
+        {
+          "start": [
+            0.45,
+            1.0
+          ],
+          "outcome": "capture",
+          "capture_time": 1.1950801126399573
+        }
+      ]
+    },
+    "2048": {
+      "epochs": 20,
+      "evaluation": [
+        {
+          "start": [
+            0.0,
+            0.31
+          ],
+          "outcome": "capture",
+          "capture_time": 0.02000000016190598
+        },
+        {
+          "start": [
+            0.45,
+            1.0
+          ],
+          "outcome": "time_limit",
+          "capture_time": null
+        }
+      ]
+    }
+  }
+}

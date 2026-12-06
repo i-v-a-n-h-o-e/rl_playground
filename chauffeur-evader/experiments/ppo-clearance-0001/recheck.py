@@ -20,7 +20,7 @@ def main():
     output = OUTPUT_ROOT / "task09-pdl" / args.name
     if output.exists():
         parser.error(f"choose a new directory name; {output} exists")
-    regression = Path(__file__).with_name("task07_pdl_repro.py")
+    regression = ROOT / "tests" / "test_pdl_repro.py"
     if not args.smoke:
         subprocess.run([sys.executable, "-m", "pytest", "-q", str(regression)], check=True)
 

@@ -1,6 +1,7 @@
 """Task 07 cases from run 08 (tuning 22) and the short replay (P1)."""
 
 import pytest
+
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
 
 
