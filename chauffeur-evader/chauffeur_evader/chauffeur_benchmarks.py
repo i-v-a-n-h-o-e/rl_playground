@@ -12,14 +12,11 @@ from chauffeur_evader.homicidal_chauffeur import GameConfig
 from chauffeur_evader.policy import State
 from chauffeur_evader.protocol import MAIN
 
-# The t = 0 rows of data/chauffeur-report/benchmarks.csv.
 BENCHMARKS: dict[str, State] = dict(MAIN.benchmarks)
 DRIVER_STYLES = {
     "classical": ("Classical", "#24679a", "-"),
     "heuristic": ("Heuristic", "#bb4e17", "--"),
     "ppo": ("PPO", "#17806a", "-."),
-    "archive": ("Archived PPO", "#86528c", ":"),
-    "new": ("New PPO", "#17806a", "-."),
 }
 
 

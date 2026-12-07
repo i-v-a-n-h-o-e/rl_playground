@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import csv
 import hashlib
 import json
@@ -33,7 +32,7 @@ if TYPE_CHECKING:
 GRID_SCALE = MAIN.grid.scale
 GRID_MIN = round(MAIN.game.initial_low * GRID_SCALE)
 GRID_MAX = round(MAIN.game.initial_high * GRID_SCALE)
-TUNING_SEED, TUNING_COUNT = MAIN.tuning.seed, MAIN.tuning.count
+DRIVER_LABELS = {"classical": "Classical", "heuristic": "Heuristic", "ppo": "PPO"}
 RolloutPolicy = Callable[[State, GameConfig, Observation], float | None]
 
 
@@ -51,16 +50,15 @@ def final_grid() -> list[State]:
 
 
 def tuning_starts() -> list[State]:
-    """Sample a fixed set from the same square, disjoint from the final grid."""
-    rng = np.random.default_rng(TUNING_SEED)
-    excluded = set(final_grid())
-    starts = []
-    while len(starts) < TUNING_COUNT:
-        x, y = rng.uniform(GRID_MIN / GRID_SCALE, GRID_MAX / GRID_SCALE, size=2)
-        state = float(x), float(y)
-        if state not in excluded and not is_captured(state, MAIN.game.beta):
-            starts.append(state)
-            excluded.add(state)
+    """Load the fixed, ordered tuning starts recorded in the protocol."""
+    path = ROOT / MAIN.tuning.path
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != MAIN.tuning.sha256:
+        raise ValueError(f"Tuning starts SHA-256 mismatch: {path}")
+    rows = csv.DictReader(payload.decode("utf-8").splitlines())
+    starts = [(float(row["x"]), float(row["y"])) for row in rows]
+    if len(starts) != MAIN.tuning.count or len(set(starts)) != len(starts):
+        raise ValueError("Invalid tuning start count or duplicate coordinates")
     return starts
 
 
@@ -195,13 +193,7 @@ def evaluate_run(
     if dataset == "grid":
         starts = final_grid()
     elif dataset == "tuning":
-        path = ROOT / MAIN.tuning.path
-        if hashlib.sha256(path.read_bytes()).hexdigest() != MAIN.tuning.sha256:
-            raise ValueError(f"Tuning starts SHA-256 mismatch: {path}")
-        with path.open(encoding="utf-8", newline="") as file:
-            starts = [(float(row["x"]), float(row["y"])) for row in csv.DictReader(file)]
-        if len(starts) != MAIN.tuning.count or len(set(starts)) != len(starts):
-            raise ValueError("Invalid tuning start count or duplicate coordinates")
+        starts = tuning_starts()
     elif dataset == "benchmarks":
         starts = [start for _, start in MAIN.benchmarks]
     else:
@@ -256,6 +248,7 @@ def evaluate_run(
                 (driver, index, *result.start, result.outcome, result.capture_time)
                 for index, result in enumerate(results)
             )
+    pairs = (("heuristic", "classical"), ("ppo", "classical"), ("ppo", "heuristic"))
     report = {
         "training_protocol": asdict(MAIN.identity),
         "config": asdict(MAIN.game),
@@ -269,9 +262,7 @@ def evaluate_run(
         },
         "comparisons": {
             f"{candidate}_vs_{reference}": compare(policies[candidate], policies[reference])
-            for candidate, reference in (
-                ("heuristic", "classical"), ("ppo", "classical"), ("ppo", "heuristic")
-            )
+            for candidate, reference in pairs
         },
         "unsupported": len(unsupported),
         "status": "unsupported" if unsupported else "complete",
@@ -280,22 +271,78 @@ def evaluate_run(
     (output / "unsupported.json").write_text(
         json.dumps(unsupported, indent=2) + "\n", encoding="utf-8"
     )
-    if dataset == "benchmarks":
+    if dataset in ("grid", "benchmarks"):
         import matplotlib
 
+        matplotlib.use("Agg")
+    if dataset == "grid":
+        figures = output / "figures"
+        figures.mkdir()
+        _save_capture_times(figures / "capture-times.png", policies, MAIN.game)
+        for candidate, reference in pairs:
+            _save_maps(
+                figures / f"{candidate}_vs_{reference}.png",
+                policies[candidate],
+                policies[reference],
+                MAIN.game,
+                (DRIVER_LABELS[candidate], DRIVER_LABELS[reference]),
+            )
+    elif dataset == "benchmarks":
         from chauffeur_evader.chauffeur_benchmarks import save_benchmarks
 
-        matplotlib.use("Agg")
         save_benchmarks(output, trajectories, MAIN.game)
     return report
+
+
+def _save_capture_times(
+    target: Path, policies: dict[str, list[EpisodeResult]], config: GameConfig
+) -> None:
+    from matplotlib import pyplot as plt
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize, to_rgba
+    from matplotlib.patches import Patch
+
+    colors = {"time_limit": "#b42d68", "unsupported": "#a5abb3"}
+    cmap, norm = plt.colormaps["viridis"], Normalize(0, config.horizon)
+    size = GRID_MAX - GRID_MIN + 1
+    low, high = (GRID_MIN - 0.5) / GRID_SCALE, (GRID_MAX + 0.5) / GRID_SCALE
+    fig, axes = plt.subplots(
+        1, len(policies), figsize=(11, 5), sharex=True, sharey=True, layout="constrained"
+    )
+    for (driver, results), ax in zip(policies.items(), axes, strict=True):
+        pixels = np.ones((size, size, 4))
+        for result in results:
+            x, y = result.start
+            row, col = round(y * GRID_SCALE) - GRID_MIN, round(x * GRID_SCALE) - GRID_MIN
+            pixels[row, col] = (
+                cmap(norm(result.capture_time))
+                if result.capture_time is not None
+                else to_rgba(colors[result.outcome])
+            )
+        ax.imshow(pixels, origin="lower", extent=(low, high, low, high), interpolation="nearest")
+        ax.set_title(DRIVER_LABELS[driver])
+    fig.supxlabel("x")
+    fig.supylabel("y")
+    fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=axes, shrink=0.83, label="Capture time")
+    fig.legend(
+        handles=[
+            Patch(facecolor=colors["time_limit"], label="Time limit"),
+            Patch(facecolor=colors["unsupported"], label="Unsupported"),
+        ],
+        loc="outside lower center",
+        ncols=2,
+        frameon=False,
+    )
+    fig.savefig(target, dpi=160)
+    plt.close(fig)
 
 
 def _save_maps(
     target: Path,
     candidate: Sequence[EpisodeResult],
-    classical: Sequence[EpisodeResult],
+    reference: Sequence[EpisodeResult],
     config: GameConfig,
-    labels: tuple[str, str] = ("Heuristic", "Classical"),
+    labels: tuple[str, str],
 ) -> None:
     from matplotlib import pyplot as plt
     from matplotlib.colors import ListedColormap
@@ -312,7 +359,7 @@ def _save_maps(
     codes = {label: index for index, label in enumerate(colors)}
     size = GRID_MAX - GRID_MIN + 1
     maps = np.zeros((3, size, size), dtype=int)
-    for a, b in zip(candidate, classical, strict=True):
+    for a, b in zip(candidate, reference, strict=True):
         x, y = a.start
         col, row = round(x * GRID_SCALE) - GRID_MIN, round(y * GRID_SCALE) - GRID_MIN
         if a.outcome == b.outcome:
@@ -344,7 +391,7 @@ def _save_maps(
         )
         ax.set(title=title, xlabel="x", xticks=range(-4, 5, 2), yticks=range(-4, 5, 2))
     axes[0].set_ylabel("y")
-    labels = {
+    legend_labels = {
         "outside evaluation": "Inside capture disk",
         "capture": "Capture",
         "time_limit": "Time limit",
@@ -354,7 +401,7 @@ def _save_maps(
     }
     fig.legend(
         handles=[
-            Patch(facecolor=color, edgecolor="#75808c", label=labels[label])
+            Patch(facecolor=color, edgecolor="#75808c", label=legend_labels[label])
             for label, color in colors.items()
         ],
         loc="lower center",
@@ -364,178 +411,3 @@ def _save_maps(
     )
     fig.savefig(target, dpi=180)
     plt.close(fig)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path)
-    ppo_option = parser.add_mutually_exclusive_group()
-    ppo_option.add_argument("--checkpoint", type=Path, help="evaluate a checkpoint of the main protocol")
-    ppo_option.add_argument(
-        "--benchmarks", action="store_true", help="plot P1–P8 with the main reference checkpoint"
-    )
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
-    output = args.output or root / "data" / (
-        "evaluation-benchmarks" if args.benchmarks else "chauffeur_baseline"
-    )
-
-    import matplotlib
-
-    matplotlib.use("Agg")
-    checkpoint = args.checkpoint
-    config = MAIN.game
-    run_settings = {
-        "config": asdict(config),
-        "evader": "classical_evader",
-        "mode": "first_contact",
-        "clearance": MAIN.clearance,
-    }
-    predict = None
-    if checkpoint is not None or args.benchmarks:
-        from chauffeur_evader.checkpoints import load_main_checkpoint
-
-        try:
-            model, audited_settings = load_main_checkpoint(checkpoint)
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
-        checkpoint = Path(audited_settings["loaded_path"])
-
-        def predict(_state, _config, observation):
-            action, _ = model.predict(observation, deterministic=True)
-            return float(action.item())
-
-        run_settings["checkpoint"] = str(checkpoint)
-        run_settings["ppo"] = {
-            "seed": model.seed,
-            "num_timesteps": model.num_timesteps,
-            "device": "cpu",
-            "deterministic": True,
-            **audited_settings,
-        }
-        if args.benchmarks:
-            from chauffeur_evader.chauffeur_benchmarks import BENCHMARKS, save_benchmarks
-
-            starts = tuple(BENCHMARKS.values())
-            runs = {
-                "classical": list(_pursuer_rollouts(classical_pursuer, starts, config)),
-                "heuristic": list(_pursuer_rollouts(heuristic_pursuer, starts, config)),
-                "ppo": list(_ppo_rollouts(predict, starts, config)),
-            }
-            save_benchmarks(output, runs, config)
-            (output / "benchmark_run.json").write_text(
-                json.dumps(run_settings, indent=2) + "\n", encoding="utf-8"
-            )
-            print(f"Saved trajectories and figures for {len(starts)} benchmarks to {output}")
-            return
-
-    starts = final_grid()
-    heuristic = evaluate_pursuer(heuristic_pursuer, starts, config)
-    classical = evaluate_pursuer(classical_pursuer, starts, config)
-    comparisons = {("heuristic", "classical"): compare(heuristic, classical)}
-    output.mkdir(parents=True, exist_ok=True)
-    policies = {"heuristic": heuristic, "classical": classical}
-    extra = {}
-    if predict is not None:
-        ppo = evaluate_ppo(predict, starts, config)
-        policies["ppo"] = ppo
-        comparisons["ppo", "heuristic"] = compare(ppo, heuristic)
-        comparisons["ppo", "classical"] = compare(ppo, classical)
-        extra = {
-            "ppo_vs_heuristic": comparisons["ppo", "heuristic"],
-            "ppo_vs_classical": comparisons["ppo", "classical"],
-        }
-        _save_maps(
-            output / "ppo_vs_heuristic.png",
-            ppo,
-            heuristic,
-            config,
-            ("PPO", "Heuristic"),
-        )
-        _save_maps(
-            output / "ppo_vs_classical.png",
-            ppo,
-            classical,
-            config,
-            ("PPO", "Classical"),
-        )
-    with (output / "episodes.csv").open("w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(("pursuer", "x", "y", "outcome", "capture_time"))
-        for name, results in policies.items():
-            writer.writerows(
-                (name, *result.start, result.outcome, result.capture_time) for result in results
-            )
-    with (output / "tuning_starts.csv").open("w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(("x", "y"))
-        writer.writerows(tuning_starts())
-    policy_summaries = {
-        name: _outcome_summary(Counter(result.outcome for result in results), len(results))
-        for name, results in policies.items()
-    }
-    report = {
-        **run_settings,
-        "grid": {
-            "min": GRID_MIN / GRID_SCALE,
-            "max": GRID_MAX / GRID_SCALE,
-            "step": 1 / GRID_SCALE,
-            "count": len(starts),
-        },
-        "tuning": {"seed": TUNING_SEED, "count": TUNING_COUNT},
-        "candidate": "heuristic_pursuer",
-        "reference": "classical_pursuer",
-        "policies": policy_summaries,
-        "metrics": comparisons["heuristic", "classical"],
-        **extra,
-    }
-    (output / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    lines = [
-        "# Chauffeur evaluation",
-        "",
-        f"{len(starts):,} fixed starts per policy against the classical evader, "
-        f"with first-contact capture and T = {config.horizon:g}.",
-    ]
-    if checkpoint is not None:
-        lines += [
-            "",
-            f"PPO checkpoint `{checkpoint.name}`, training seed {model.seed}, "
-            f"{model.num_timesteps:,} training steps. Inference uses deterministic actions on CPU.",
-        ]
-    lines += [
-        "",
-        "| Driver | Captures | Time limits | Unsupported | Capture rate bounds |",
-        "| --- | ---: | ---: | ---: | ---: |",
-    ]
-    for name, metrics in policy_summaries.items():
-        counts = metrics["counts"]
-        low, high = metrics["capture_rate_bounds"]
-        lines.append(
-            f"| {name} | {counts['capture']} | {counts['time_limit']} | {counts['unsupported']} "
-            f"| [{low:.2%}, {high:.2%}] |"
-        )
-    lines += [
-        "",
-        "Differences are candidate minus reference. Mean time differences use shared captures.",
-        "",
-        "| Candidate | Reference | Capture rate difference (pp) | Resolved pairs | "
-        "Status disagreements | Outcome disagreements on resolved pairs | Shared captures | "
-        "Mean capture time difference |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for (candidate, reference), metrics in comparisons.items():
-        low, high = metrics["capture_rate_delta_bounds"]
-        dt = metrics["mean_capture_time_delta"]
-        time_delta = "—" if dt is None else f"{dt:+.3f}"
-        lines.append(
-            f"| {candidate} | {reference} | [{100 * low:+.2f}, {100 * high:+.2f}] "
-            f"| {metrics['both_resolved']} | {metrics['map_status_disagreement_count']} "
-            f"| {metrics['outcome_disagreement_count']} | {metrics['both_captured']} | {time_delta} |"
-        )
-    (output / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    _save_maps(output / "maps.png", heuristic, classical, config)
-    print(f"Evaluated {len(starts)} starts per policy. Results saved to {output}")
-
-
-if __name__ == "__main__":
-    main()

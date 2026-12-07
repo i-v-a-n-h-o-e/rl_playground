@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from chauffeur_evader import chauffeur_classical, checkpoints, cli
+from chauffeur_evader import checkpoints, cli
+from chauffeur_evader.policy import Feedback
 from chauffeur_evader.protocol import MAIN, ROOT
 
 
@@ -90,7 +91,7 @@ def test_unsupported_is_saved_as_unknown_before_command_fails(tmp_path, monkeypa
         return SimpleNamespace(predict=lambda *a, **k: (np.array([0.0]), None)), {}
 
     monkeypatch.setattr(checkpoints, "load_main_checkpoint", load)
-    monkeypatch.setattr(chauffeur_classical.Feedback, "response", lambda self, phi: None)
+    monkeypatch.setattr(Feedback, "response", lambda self, phi: None)
     args = ["evaluate", "--output", str(output), "--dataset", "benchmarks"]
     if explicit:
         args += ["--checkpoint", str(checkpoint)]

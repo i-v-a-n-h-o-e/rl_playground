@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from chauffeur_evader.chauffeur_evaluation import (
     EpisodeResult,
@@ -12,6 +15,7 @@ from chauffeur_evader.chauffeur_evaluation import (
     tuning_starts,
 )
 from chauffeur_evader.homicidal_chauffeur import GameConfig
+from chauffeur_evader.protocol import MAIN
 
 
 class ChauffeurEvaluationTests(unittest.TestCase):
@@ -36,6 +40,18 @@ class ChauffeurEvaluationTests(unittest.TestCase):
         self.assertTrue(set(grid).isdisjoint(tuning))
         self.assertIn((4.0, -4.0), grid)
         self.assertNotIn((0.0, 0.3), grid)
+
+    def test_tuning_rejects_modified_csv(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / MAIN.tuning.path
+            path.parent.mkdir(parents=True)
+            path.write_text("x,y\n0,1\n", encoding="utf-8")
+            with (
+                patch("chauffeur_evader.chauffeur_evaluation.ROOT", root),
+                self.assertRaisesRegex(ValueError, "Tuning starts SHA-256 mismatch"),
+            ):
+                tuning_starts()
 
     def test_same_driver_classifies_capture_timeout_and_unsupported(self) -> None:
         starts = [(0.0, 0.4), (0.0, 2.3), (2.0, -2.0)]

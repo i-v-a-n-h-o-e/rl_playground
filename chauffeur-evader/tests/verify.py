@@ -10,8 +10,6 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from itertools import batched
 
-from reference import ROOT, digest, fixture, manifest, ordered_hash
-
 from chauffeur_evader.chauffeur_evaluation import (
     EpisodeResult,
     evaluate_model,
@@ -21,6 +19,7 @@ from chauffeur_evader.chauffeur_evaluation import (
 )
 from chauffeur_evader.policy import classical_pursuer
 from chauffeur_evader.protocol import MAIN
+from reference import ROOT, fixture, manifest, ordered_hash
 
 DRIVERS = ("classical", "heuristic", "ppo")
 
@@ -54,9 +53,6 @@ def check_protocol(spec):
     model = spec["model"]
     reference = MAIN.reference_model
     provenance = MAIN.reference_provenance
-    sidecar = ROOT / provenance.settings_path
-    if sidecar.exists() and digest(sidecar) != model["settings_sha256"]:
-        raise ValueError(f"Training settings SHA-256 mismatch: {sidecar}")
     settings = spec["settings"]
     actual = {
         "environment": asdict(MAIN.game),
@@ -85,7 +81,6 @@ def check_protocol(spec):
 
 def load_worker():
     import torch
-
     from chauffeur_evader.checkpoints import load_main_checkpoint
 
     global policy

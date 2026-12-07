@@ -77,7 +77,7 @@
     "tuning": {
       "seed": 42,
       "count": 512,
-      "path": "experiments/chauffeur-task10-v1/tuning_starts.csv",
+      "path": "protocols/tuning_starts.csv",
       "sha256": "066112c229f6cfdd98bb07d75ebaef517bbbe0afc7e481e68873529e21a46ab4"
     },
     "benchmarks": {

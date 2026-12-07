@@ -167,14 +167,10 @@ The included runtime stack is:
 - `opencv-python-headless` (the `cv2` API without GUI dependencies, suitable for notebooks and
   containers);
 - `plotly`, `matplotlib`, and `numpy`.
-- `stable-baselines3` for future RL training and environment interface checks.
+- `stable-baselines3` for PPO training and environment interface checks.
 
-The first mechanics-only stage of the homicidal-chauffeur game is documented in
-[`chauffeur-evader/README.md`](chauffeur-evader/README.md). Run its reproducible episode with:
-
-```bash
-PYTHONPATH=chauffeur-evader uv run --project .python_env --locked python -m chauffeur_evader.chauffeur_demo
-```
+The chauffeur-evader project uses one CLI for training, evaluation and verification.
+See the [protocol and commands](chauffeur-evader/README.md).
 
 Run the original MattChanTK 5x5 sample maze with:
 
@@ -298,10 +294,10 @@ python3 -m unittest discover -s tests -p test_c.py -v
 ./c doctor
 ```
 
-The game mechanics tests require the ML environment:
+The chauffeur-evader tests require the ML environment:
 
 ```bash
-PYTHONPATH=chauffeur-evader uv run --project .python_env --locked python -m unittest discover -s chauffeur-evader/tests -v
+PYTHONPATH=chauffeur-evader uv run --project .python_env --locked python -m pytest -q chauffeur-evader/tests
 ```
 
 After `./c native-sync`, verify every requested library and the active accelerator with:

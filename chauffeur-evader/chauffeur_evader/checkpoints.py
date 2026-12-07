@@ -98,15 +98,6 @@ def load_main_checkpoint(
     return model, {**identity, "training_protocol": asdict(MAIN.identity)}
 
 
-def _load_recorded_checkpoint(path: Path, spec: Checkpoint, recorded_ppo: dict) -> tuple[PPO, dict]:
-    """Check historical report metadata against the one supported PPO configuration."""
-    if recorded_ppo != asdict(MAIN.ppo):
-        raise ValueError(f"Incompatible recorded PPO settings: {path}")
-    path = path.resolve()
-    payload = _read_weights(path)
-    return _load_verified(path, payload, sha256(payload).hexdigest(), spec)
-
-
 def _load_verified(
     path: Path,
     payload: bytes,
