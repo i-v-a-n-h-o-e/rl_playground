@@ -27,7 +27,7 @@ from chauffeur_evader.chauffeur_classical import (
     rollout_feedback,
 )
 from chauffeur_evader.homicidal_chauffeur import GameConfig, is_captured
-from chauffeur_evader.protocol import MAIN
+from chauffeur_evader.protocol import MAIN, ROOT
 
 if TYPE_CHECKING:
     from stable_baselines3 import PPO
@@ -210,6 +210,117 @@ def compare(candidate: Sequence[EpisodeResult], reference: Sequence[EpisodeResul
             ),
         }
     return summary
+
+
+def evaluate_run(
+    output: Path, checkpoint: Path | None = None, dataset: str = "grid"
+) -> dict:
+    """Evaluate the main protocol and save paired outcomes in a new directory.
+
+    Explicit ZIPs always require a run manifest, including copies of the reference.
+    Unsupported episodes remain unknown; the caller decides the command exit code
+    after the evidence has been saved.
+    """
+    from chauffeur_evader.checkpoints import load_main_checkpoint
+
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"Output already exists: {output}")
+    if dataset == "grid":
+        starts = final_grid()
+    elif dataset == "tuning":
+        path = ROOT / MAIN.tuning.path
+        if hashlib.sha256(path.read_bytes()).hexdigest() != MAIN.tuning.sha256:
+            raise ValueError(f"Tuning starts SHA-256 mismatch: {path}")
+        with path.open(encoding="utf-8", newline="") as file:
+            starts = [(float(row["x"]), float(row["y"])) for row in csv.DictReader(file)]
+        if len(starts) != MAIN.tuning.count or len(set(starts)) != len(starts):
+            raise ValueError("Invalid tuning start count or duplicate coordinates")
+    elif dataset == "benchmarks":
+        starts = [start for _, start in MAIN.benchmarks]
+    else:
+        raise ValueError(f"Unknown evaluation dataset: {dataset}")
+    ordered_hash = hashlib.sha256(json.dumps(starts, separators=(",", ":")).encode()).hexdigest()
+    if dataset == "grid" and (
+        len(starts) != MAIN.grid.count or ordered_hash != MAIN.grid.ordered_sha256
+    ):
+        raise ValueError("Grid coordinates or order changed")
+    model, identity = load_main_checkpoint(
+        checkpoint,
+        manifest_path=None if checkpoint is None else checkpoint.with_name("manifest.json"),
+    )
+
+    def predict(_state, _config, observation):
+        action, _ = model.predict(observation, deterministic=True)
+        return float(action.item())
+
+    output.mkdir(parents=True)
+    policies = {}
+    trajectories = {}
+    unsupported = []
+    rollouts = {
+        "classical": _pursuer_rollouts(classical_pursuer, starts, MAIN.game),
+        "heuristic": _pursuer_rollouts(heuristic_pursuer, starts, MAIN.game),
+        "ppo": _ppo_rollouts(predict, starts, MAIN.game),
+    }
+    for driver, runs in rollouts.items():
+        policies[driver] = []
+        if dataset == "benchmarks":
+            trajectories[driver] = []
+        for index, run in enumerate(runs):
+            result = _episode_result(run)
+            policies[driver].append(result)
+            if dataset == "benchmarks":
+                trajectories[driver].append(run)
+            if result.outcome == "unsupported":
+                unsupported.append({
+                    "pursuer": driver,
+                    "start_index": index,
+                    "start": result.start,
+                    "outcome": "unsupported",
+                    "completed_intervals": len(run.trajectory) - 1,
+                    "last_completed_point": asdict(run.trajectory[-1]),
+                })
+
+    with (output / "episodes.csv").open("w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(("pursuer", "start_index", "x", "y", "outcome", "capture_time"))
+        for driver, results in policies.items():
+            writer.writerows(
+                (driver, index, *result.start, result.outcome, result.capture_time)
+                for index, result in enumerate(results)
+            )
+    report = {
+        "training_protocol": asdict(MAIN.identity),
+        "config": asdict(MAIN.game),
+        "clearance": MAIN.clearance,
+        "checkpoint": identity,
+        "deterministic": True,
+        "dataset": {"name": dataset, "count": len(starts), "ordered_sha256": ordered_hash},
+        "policies": {
+            driver: _outcome_summary(Counter(r.outcome for r in results), len(results))
+            for driver, results in policies.items()
+        },
+        "comparisons": {
+            f"{candidate}_vs_{reference}": compare(policies[candidate], policies[reference])
+            for candidate, reference in (
+                ("heuristic", "classical"), ("ppo", "classical"), ("ppo", "heuristic")
+            )
+        },
+        "unsupported": len(unsupported),
+        "status": "unsupported" if unsupported else "complete",
+    }
+    (output / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    (output / "unsupported.json").write_text(
+        json.dumps(unsupported, indent=2) + "\n", encoding="utf-8"
+    )
+    if dataset == "benchmarks":
+        import matplotlib
+
+        from chauffeur_evader.chauffeur_benchmarks import save_benchmarks
+
+        matplotlib.use("Agg")
+        save_benchmarks(output, trajectories, MAIN.game)
+    return report
 
 
 def _save_maps(

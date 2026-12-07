@@ -1,8 +1,10 @@
 """Write run manifests and load PPO ZIPs against verified identities."""
 
 import json
+import platform
 from dataclasses import asdict
 from hashlib import sha256
+from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
 
@@ -33,6 +35,11 @@ def write_main_manifest(
         "training_protocol": asdict(MAIN.identity),
         "settings_sha256": sha256((output / "settings.json").read_bytes()).hexdigest(),
         "source_sha256": source_sha256,
+        "runtime": {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            **{name: version(name) for name in ("numpy", "gymnasium", "stable-baselines3", "torch")},
+        },
         "checkpoints": checkpoints,
     }
     temporary = output / "manifest.json.tmp"

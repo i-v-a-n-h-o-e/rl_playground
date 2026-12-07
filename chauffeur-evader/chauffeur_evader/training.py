@@ -59,7 +59,7 @@ def train_ppo(
     stop_on_unsupported: bool = False,
 ) -> None:
     """Run one learn call using the selected environment and PPO settings."""
-    output.mkdir()
+    output.mkdir(parents=True)
     settings = {
         "seed": seed,
         "budgets": budgets,

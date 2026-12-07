@@ -4,6 +4,31 @@
 В репозитории есть симулятор, классические стратегии для параметров курсовой и [среда для PPO](#среда-для-ppo).
 Команды для повторов и сравнений PPO: [эксперименты задачи 10](docs/chauffeur-task10.md).
 
+Основной протокол из `protocols/main.json` доступен через единый CLI:
+
+```bash
+export PYTHONPATH="$PWD/chauffeur-evader"
+.python_env/.venv/bin/python -m chauffeur_evader train --output chauffeur-evader/data/new-run --seed 43 --steps 1024 2048
+.python_env/.venv/bin/python -m chauffeur_evader evaluate --output chauffeur-evader/data/new-evaluation
+.python_env/.venv/bin/python -m chauffeur_evader evaluate --output chauffeur-evader/data/new-benchmarks --checkpoint chauffeur-evader/data/new-run/ppo-2048.zip --dataset benchmarks
+.python_env/.venv/bin/python -m chauffeur_evader verify
+```
+
+`--steps` задаёт возрастающие бюджеты снимков, кратные 1024; один `learn`
+идёт до последнего бюджета. Без него используются 131072 и 262144.
+Run содержит настройки, логи, ZIP и `manifest.json` с идентичностью протокола,
+seed, SHA весов/исходников и runtime provenance. Каталог output должен быть новым.
+Оценка по умолчанию загружает актуальный `reference_model`; для явно переданного
+ZIP обязателен совместимый соседний `manifest.json`, даже для копии эталонных весов.
+Наборы `grid`, `tuning` и `benchmarks` сохраняют `episodes.csv`, парные метрики
+в `summary.json` и отдельную диагностику `unsupported.json`. `benchmarks` также
+сохраняет траектории `benchmarks.csv` и рисунки `figures/P1.png`–`P8.png`.
+При `unsupported` исход остаётся неизвестным, результат сохраняется, код выхода
+ненулевой. `verify` выполняет A+B без переобучения и изменения эталона.
+При абсолютном `PYTHONPATH` пакет можно запускать из любого подкаталога;
+относительные output/checkpoint отсчитываются от рабочего каталога.
+Прежние команды ниже сохранены до этапа 8 плана рефакторинга.
+
 Из корня репозитория с `PYTHONPATH=chauffeur-evader` (Python 3.12, зависимости и точные версии в
 `.python_env/pyproject.toml` и `.python_env/uv.lock`):
 
