@@ -12,21 +12,20 @@ from dataclasses import asdict, dataclass, replace
 from math import atan2
 from pathlib import Path
 from statistics import mean
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from chauffeur_evader.chauffeur_classical import (
-    Policy,
+from chauffeur_evader.chauffeur_ppo import ppo_observation
+from chauffeur_evader.episode import (
+    Outcome,
     Rollout,
-    RolloutPolicy,
-    State,
-    classical_pursuer,
     requested_radius,
     rollout_classical,
     rollout_feedback,
 )
-from chauffeur_evader.homicidal_chauffeur import GameConfig, is_captured
+from chauffeur_evader.homicidal_chauffeur import GameConfig, Observation, is_captured
+from chauffeur_evader.policy import Policy, State, classical_pursuer
 from chauffeur_evader.protocol import MAIN, ROOT
 
 if TYPE_CHECKING:
@@ -37,7 +36,7 @@ GRID_MIN = round(MAIN.game.initial_low * GRID_SCALE)
 GRID_MAX = round(MAIN.game.initial_high * GRID_SCALE)
 TUNING_SEED, TUNING_COUNT = MAIN.tuning.seed, MAIN.tuning.count
 DEFAULT_CLEARANCE = MAIN.clearance
-Outcome = Literal["capture", "time_limit", "unsupported"]
+RolloutPolicy = Callable[[State, GameConfig, Observation], float | None]
 
 
 def heuristic_pursuer(state: State, config: GameConfig) -> float:
@@ -146,12 +145,12 @@ def _ppo_rollouts(
     *,
     clearance: float = DEFAULT_CLEARANCE,
 ) -> Iterator[Rollout]:
-    from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
+    def steer(state: State, config: GameConfig, elapsed_time: float) -> float | None:
+        return policy(state, config, ppo_observation(state, config, elapsed_time))
 
     radius = requested_radius(config, clearance)
-    with ChauffeurPPOEnv(config, clearance=clearance) as env:
-        for start in starts:
-            yield rollout_feedback(start, env, pursuer=policy, virtual_radius=radius)
+    for start in starts:
+        yield rollout_feedback(start, config, pursuer=steer, virtual_radius=radius)
 
 
 def _outcome_summary(counts: Counter, total: int) -> dict:

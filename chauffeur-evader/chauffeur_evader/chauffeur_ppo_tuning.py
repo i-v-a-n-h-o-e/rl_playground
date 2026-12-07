@@ -18,15 +18,16 @@ from stable_baselines3.common.logger import configure
 from stable_baselines3.common.monitor import Monitor
 
 from chauffeur_evader.callbacks import SHORT_STEP, TrainingDiagnostics
-from chauffeur_evader.chauffeur_classical import DEFAULT_CONFIG, rollout_feedback
 from chauffeur_evader.chauffeur_evaluation import (
     TUNING_SEED,
     EpisodeResult,
+    _ppo_rollouts,
     compare,
     heuristic_pursuer,
     tuning_starts,
 )
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
+from chauffeur_evader.policy import DEFAULT_CONFIG
 
 STEPS = 131_072
 
@@ -68,14 +69,14 @@ def evaluate(output: Path, checkpoint: Path) -> None:
     starts = tuning_starts()
     results = {}
     diagnostics = {}
-    with ChauffeurPPOEnv(clearance=0) as env, (output / "episodes.csv").open("w", newline="") as file:
+    with (output / "episodes.csv").open("w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(("policy", "x", "y", "outcome", "end_time", "steps", "short_steps"))
         for name, policy in (("heuristic", heuristic), ("ppo", predict)):
             episodes = []
             totals = Counter()
-            for start in starts:
-                run = rollout_feedback(start, env, pursuer=policy)
+            for run in _ppo_rollouts(policy, starts, DEFAULT_CONFIG, clearance=0):
+                start = run.trajectory[0].state
                 end = run.trajectory[-1].time
                 steps = len(run.trajectory) - 1
                 short = sum(0 < b.time - a.time < SHORT_STEP for a, b in pairwise(run.trajectory))

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from chauffeur_evader.chauffeur_classical import Rollout, State
+from chauffeur_evader.episode import Rollout
 from chauffeur_evader.homicidal_chauffeur import GameConfig
+from chauffeur_evader.policy import State
 from chauffeur_evader.protocol import MAIN
 
 # The t = 0 rows of data/chauffeur-report/benchmarks.csv.

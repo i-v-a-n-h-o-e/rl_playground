@@ -14,11 +14,12 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.env_checker import check_env as check_sb3_env
 from stable_baselines3.common.vec_env import DummyVecEnv
 
-from chauffeur_evader.chauffeur_classical import classical_evader, rollout_classical
 from chauffeur_evader.chauffeur_evaluation import _ppo_rollouts, evaluate_ppo
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
 from chauffeur_evader.chauffeur_theory import USABLE_PART_ANGLE, barrier_coordinates, geometry
+from chauffeur_evader.episode import rollout_classical
 from chauffeur_evader.homicidal_chauffeur import GameConfig
+from chauffeur_evader.policy import classical_evader
 
 
 class ChauffeurPPOTests(unittest.TestCase):
@@ -186,7 +187,7 @@ class ChauffeurPPOTests(unittest.TestCase):
     ) -> None:
         env = ChauffeurPPOEnv(clearance=0)
         env.reset(options={"state": (0, -3)})
-        with patch("chauffeur_evader.chauffeur_classical.classical_feedback", return_value=None):
+        with patch("chauffeur_evader.policy.classical_feedback", return_value=None):
             _, reward, terminated, truncated, info = env.step(np.zeros(1, dtype=np.float32))
         self.assertEqual((reward, terminated, truncated), (0.0, True, False))
         self.assertEqual(info["termination_reason"], "unsupported")

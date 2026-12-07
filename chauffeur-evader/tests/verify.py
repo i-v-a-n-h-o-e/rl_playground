@@ -12,7 +12,6 @@ from itertools import batched
 
 from reference import ROOT, digest, fixture, manifest, ordered_hash
 
-from chauffeur_evader.chauffeur_classical import classical_pursuer
 from chauffeur_evader.chauffeur_evaluation import (
     EpisodeResult,
     evaluate_model,
@@ -20,6 +19,7 @@ from chauffeur_evader.chauffeur_evaluation import (
     final_grid,
     heuristic_pursuer,
 )
+from chauffeur_evader.policy import classical_pursuer
 from chauffeur_evader.protocol import MAIN
 
 DRIVERS = ("classical", "heuristic", "ppo")

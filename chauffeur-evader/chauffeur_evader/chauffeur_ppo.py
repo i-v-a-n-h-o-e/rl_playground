@@ -1,55 +1,101 @@
-"""Single-agent training environment for the homicidal-chauffeur simulator."""
+"""Gymnasium adapter for the same feedback episode used in evaluation."""
 
 from __future__ import annotations
 
 from typing import Any
 
+import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
+from numpy.typing import NDArray
 
-from chauffeur_evader.chauffeur_classical import FeedbackEpisode, requested_radius
-from chauffeur_evader.chauffeur_theory import BETA, GAMMA
-from chauffeur_evader.homicidal_chauffeur import (
-    GameConfig,
-    HomicidalChauffeurEnv,
-    Observation,
-    Transition,
-)
+from chauffeur_evader.episode import FeedbackEpisode, Outcome, requested_radius
+from chauffeur_evader.homicidal_chauffeur import GameConfig, Observation, Transition, initial_state
+from chauffeur_evader.policy import State, check_parameters
 from chauffeur_evader.protocol import MAIN
 
 
-class ChauffeurPPOEnv(HomicidalChauffeurEnv):
+def ppo_observation(state: State, config: GameConfig, elapsed_time: float) -> Observation:
+    x, y = state
+    r = np.hypot(x, y)
+    scale = max(abs(config.initial_low), abs(config.initial_high), config.beta)
+    x_scaled, y_scaled, r_scaled = (2 / np.pi) * np.arctan2((x, y, r), scale)
+    time_left = max(0.0, config.horizon - elapsed_time) / config.horizon
+    return np.array([x_scaled, y_scaled, r_scaled, x / r, y / r, time_left], dtype=np.float32)
+
+
+class ChauffeurPPOEnv(gym.Env[Observation, NDArray[np.float32]]):
     """Control phi against the same classical pedestrian used in evaluation."""
 
-    def __init__(self, config: GameConfig = MAIN.game, *, clearance: float = MAIN.clearance) -> None:
-        if (config.gamma, config.beta) != (GAMMA, BETA):
-            raise ValueError(f"The fixed evader requires gamma={GAMMA} and beta={BETA}")
-        super().__init__(config)
+    def __init__(
+        self, config: GameConfig = MAIN.game, *, clearance: float = MAIN.clearance
+    ) -> None:
+        super().__init__()
+        check_parameters(config)
+        self.config = config
         self._requested_radius = requested_radius(config, clearance)
-        self._distance_scale = max(abs(config.initial_low), abs(config.initial_high), config.beta)
+        self._episode: FeedbackEpisode | None = None
+        self.action_space = spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
         self.observation_space = spaces.Box(
             low=np.array([-1, -1, 0, -1, -1, 0], dtype=np.float32),
             high=np.ones(6, dtype=np.float32),
             dtype=np.float32,
         )
 
+    @property
+    def episode(self) -> FeedbackEpisode:
+        if self._episode is None:
+            raise gym.error.ResetNeeded("Call reset() before accessing state or stepping")
+        return self._episode
+
+    @property
+    def state(self) -> NDArray[np.float64]:
+        return np.array(self.episode.state, dtype=np.float64)
+
+    @property
+    def elapsed_time(self) -> float:
+        return self.episode.elapsed_time
+
+    @property
+    def step_count(self) -> int:
+        return self.episode.step_count
+
+    @property
+    def termination_reason(self) -> Outcome | None:
+        return self.episode.termination_reason
+
+    def _snapshot(self) -> tuple[Observation, dict[str, Any]]:
+        observation = ppo_observation(self.episode.state, self.config, self.elapsed_time)
+        state = self.state
+        return observation, {
+            "state": state,
+            "distance": float(np.hypot(*state)),
+            "elapsed_time": self.elapsed_time,
+            "step_count": self.step_count,
+            "termination_reason": self.termination_reason,
+        }
+
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
     ) -> tuple[Observation, dict[str, Any]]:
-        result = super().reset(seed=seed, options=options)
-        self._episode = FeedbackEpisode(self._requested_radius)
-        return result
-
-    def _observation(self) -> Observation:
-        x, y = self.state
-        r = np.hypot(x, y)
-        x_scaled, y_scaled, r_scaled = (2 / np.pi) * np.arctan2((x, y, r), self._distance_scale)
-        time_left = max(0.0, self.config.horizon - self.elapsed_time) / self.config.horizon
-        return np.array([x_scaled, y_scaled, r_scaled, x / r, y / r, time_left], dtype=np.float32)
+        super().reset(seed=seed)
+        state = initial_state(self.config, self.np_random, options)
+        self._episode = FeedbackEpisode(state, self.config, self._requested_radius)
+        return self._snapshot()
 
     def step(self, action: Observation) -> Transition:
-        """End at the shared decision event or the finite-horizon task deadline."""
-        self._require_active()
-        observation, _, terminated, truncated, info = self._episode.step(self, action)
-        reward = float(info["termination_reason"] == "capture") - info["dt"] / self.config.horizon
-        return observation, reward, terminated or truncated, False, info
+        """Both capture and the finite-horizon deadline are terminal for PPO."""
+        if self.termination_reason is not None:
+            raise gym.error.ResetNeeded("Call reset() before starting a new episode")
+        step = self.episode.step(action)
+        observation, info = self._snapshot()
+        point = step.point
+        info.update(
+            phi=point.phi,
+            psi=point.psi,
+            dt=step.dt,
+            event=point.event,
+            axis_crossing=point.axis_crossing,
+        )
+        reward = float(step.termination_reason == "capture") - step.dt / self.config.horizon
+        return observation, reward, step.terminated or step.truncated, False, info

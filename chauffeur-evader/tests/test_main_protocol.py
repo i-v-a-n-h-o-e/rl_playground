@@ -6,7 +6,9 @@ from math import hypot
 
 import numpy as np
 import pytest
-from chauffeur_evader import chauffeur_classical as classical
+from reference import fixture, manifest, ordered_hash
+
+from chauffeur_evader import policy
 from chauffeur_evader.chauffeur_benchmarks import BENCHMARKS
 from chauffeur_evader.chauffeur_evaluation import (
     EpisodeResult,
@@ -15,11 +17,11 @@ from chauffeur_evader.chauffeur_evaluation import (
     evaluate_pursuer,
     heuristic_pursuer,
 )
-from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
+from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv, ppo_observation
+from chauffeur_evader.episode import FeedbackEpisode
 from chauffeur_evader.protocol import MAIN
 from chauffeur_evader.rewards import main_training_env
 from chauffeur_evader.training import train_main
-from reference import fixture, manifest, ordered_hash
 
 
 def test_frozen_transitions():
@@ -30,18 +32,15 @@ def test_frozen_transitions():
     assert {k: tuple(cases[k]["start"]) for k in BENCHMARKS} == BENCHMARKS
     tol = spec["absolute_tolerance"]
 
-    # Reuse each adapter across starts, including after a reduced or deferred radius.
-    for path, env in (
-        ("evaluation", ChauffeurPPOEnv()),
-        ("base", ChauffeurPPOEnv()),
-        ("shaped", main_training_env()),
-    ):
-        assert env.action_space.shape == (1,) and env.action_space.dtype == np.float32
-        assert env.observation_space.shape == (6,)
-        for name, case in cases.items():
+    # Drive separate instances in lockstep. Reuse both adapters across resets.
+    adapters = {"base": ChauffeurPPOEnv(), "shaped": main_training_env()}
+    for name, case in cases.items():
+        episode = FeedbackEpisode(tuple(case["start"]), MAIN.game, 0.301)
+        for env in adapters.values():
+            assert env.action_space.shape == (1,) and env.action_space.dtype == np.float32
+            assert env.observation_space.shape == (6,)
             obs, info = env.reset(options={"state": case["start"]})
-            episode = classical.FeedbackEpisode(0.301) if path == "evaluation" else env._episode
-            assert episode.virtual_radius is None and episode.requested_radius == 0.301
+            assert env.episode.virtual_radius is None and env.episode.requested_radius == 0.301
             assert (info["elapsed_time"], info["step_count"], info["termination_reason"]) == (
                 0,
                 0,
@@ -50,36 +49,75 @@ def test_frozen_transitions():
             np.testing.assert_array_equal(info["state"], case["start"])
             assert env.observation_space.contains(obs) and obs.dtype == np.float32
             np.testing.assert_allclose(obs, case["reset_obs"], atol=tol["observation"], rtol=0)
-            # Place the last two probes near the real T=20 without changing reward scaling.
-            env.elapsed_time = case["time"]
-            for index, expected in enumerate(case["steps"], 1):
-                where = (path, name, index)
-                action = [expected["action"]]
-                if path == "evaluation":
-                    obs, reward, end, trunc, info = episode.step(env, action)
-                    # The raw episode marks a deadline truncated and emits no PPO reward.
-                    deadline = expected["termination_reason"] == "time_limit"
-                    assert (end, trunc) == (expected["terminated"] and not deadline, deadline), (
-                        where
-                    )
-                    assert reward == 0, where
-                else:
-                    obs, reward, end, trunc, info = env.step(action)
-                    assert (end, trunc) == (expected["terminated"], expected["truncated"]), where
-                    assert reward == pytest.approx(expected[path], abs=tol["step"]), where
-                assert info["termination_reason"] != "unsupported", where
-                for key in ("event", "axis_crossing", "step_count", "termination_reason"):
-                    assert info[key] == expected[key], (where, key)
+            # Place the deadline probes near T=20 without changing reward scaling.
+            env.episode.elapsed_time = case["time"]
+        episode.elapsed_time = case["time"]
+
+        for index, expected in enumerate(case["steps"], 1):
+            where = (name, index)
+            action = [expected["action"]]
+            step = episode.step(action)
+            point = step.point
+            assert step.reward == 0 and step.termination_reason != "unsupported", where
+            deadline = expected["termination_reason"] == "time_limit"
+            assert (step.terminated, step.truncated) == (
+                expected["terminated"] and not deadline,
+                deadline,
+            ), where
+            assert step.termination_reason == episode.termination_reason, where
+            assert step.termination_reason == expected["termination_reason"], where
+            assert episode.step_count == expected["step_count"], where
+            assert episode.virtual_radius == pytest.approx(expected["radius"], abs=tol["step"]), (
+                where
+            )
+            assert (point.event, point.axis_crossing) == (
+                expected["event"],
+                expected["axis_crossing"],
+            )
+            assert (point.time, point.state) == (episode.elapsed_time, episode.state)
+            expected_obs = ppo_observation(episode.state, MAIN.game, episode.elapsed_time)
+            np.testing.assert_allclose(
+                expected_obs, expected["obs"], atol=tol["observation"], rtol=0, err_msg=str(where)
+            )
+            for path, env in adapters.items():
+                obs, reward, end, trunc, info = env.step(action)
+                assert (end, trunc) == (expected["terminated"], expected["truncated"]), where
+                assert reward == pytest.approx(expected[path], abs=tol["step"]), where
+                assert env.episode.virtual_radius == episode.virtual_radius
+                assert info["termination_reason"] == step.termination_reason
+                assert info["step_count"] == episode.step_count
+                assert (info["event"], info["axis_crossing"]) == (point.event, point.axis_crossing)
+                assert (info["dt"], info["phi"], info["psi"]) == (step.dt, point.phi, point.psi)
+                assert info["elapsed_time"] == point.time
                 assert info["state"].dtype == np.float64
+                np.testing.assert_array_equal(info["state"], point.state)
                 assert obs.dtype == np.float32 and env.observation_space.contains(obs)
-                np.testing.assert_allclose(
-                    obs, expected["obs"], atol=tol["observation"], rtol=0, err_msg=str(where)
-                )
+                np.testing.assert_array_equal(obs, expected_obs)
                 for key in ("state", "distance", "elapsed_time", "dt", "phi", "psi"):
                     assert info[key] == pytest.approx(expected[key], abs=tol["step"]), (where, key)
-                assert episode.virtual_radius == pytest.approx(
-                    expected["radius"], abs=tol["step"]
-                ), where
+
+
+def test_arrival_survives_capture_and_reset():
+    start = (0.0, 0.31)
+    episode = FeedbackEpisode(start, MAIN.game, 0.301)
+    entry = episode.step(0)
+    capture = episode.step(0)
+    assert capture.termination_reason == "capture"
+    assert entry.termination_reason is None and entry.point.event == "virtual_entry"
+    assert entry.point.time == entry.dt < capture.point.time
+    with pytest.raises(RuntimeError, match="finished"):
+        episode.step(0)
+
+    with ChauffeurPPOEnv() as env:
+        env.reset(options={"state": start})
+        _, _, _, _, info = env.step(0)
+        env.step(0)
+        env.reset(options={"state": (1, 2)})
+        np.testing.assert_array_equal(info["state"], entry.point.state)
+        assert info["elapsed_time"] == entry.point.time
+        assert info["termination_reason"] is None and info["step_count"] == 1
+        assert env.episode.virtual_radius is None and env.step_count == 0
+        assert env.elapsed_time == 0 and env.termination_reason is None
 
 
 @pytest.mark.parametrize(
@@ -120,14 +158,14 @@ def test_evaluation_replays_decisions(name, case):
 
 def test_benchmark_rollouts_resolve():
     starts = list(BENCHMARKS.values())
-    for driver in (classical.classical_pursuer, heuristic_pursuer):
+    for driver in (policy.classical_pursuer, heuristic_pursuer):
         results = evaluate_pursuer(driver, starts, clearance=0.001)
         assert [r.start for r in results] == starts
         assert all(r.outcome in ("capture", "time_limit") for r in results)
 
 
 def test_unavailable_course_is_unknown(monkeypatch):
-    monkeypatch.setattr(classical.Feedback, "response", lambda self, phi: None)
+    monkeypatch.setattr(policy.Feedback, "response", lambda self, phi: None)
     start = (0.45, 1.0)
     unknown = [EpisodeResult(start, "unsupported", None)]
     assert evaluate_pursuer(heuristic_pursuer, [start], clearance=0.001) == unknown
@@ -147,7 +185,7 @@ def test_unavailable_course_is_unknown(monkeypatch):
 
 
 def test_main_training_records_unsupported_before_stopping(tmp_path, monkeypatch):
-    monkeypatch.setattr(classical.Feedback, "response", lambda self, phi: None)
+    monkeypatch.setattr(policy.Feedback, "response", lambda self, phi: None)
     output = tmp_path / "unsupported"
     with pytest.raises(RuntimeError, match=r"decision 1: unsupported.*training\.json"):
         train_main(output, 43, (MAIN.ppo.n_steps, 2 * MAIN.ppo.n_steps))

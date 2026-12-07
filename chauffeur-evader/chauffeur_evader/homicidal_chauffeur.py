@@ -54,6 +54,39 @@ def is_captured(state: ArrayLike, beta: float) -> bool:
     return bool(np.linalg.norm(np.asarray(state, dtype=np.float64)) <= beta)
 
 
+def initial_state(
+    config: GameConfig, rng: np.random.Generator, options: dict[str, Any] | None
+) -> NDArray[np.float64]:
+    if options is not None and "state" in options:
+        return validate_start(options["state"], config.beta, options.get("allow_contact", False))
+    while True:
+        state = rng.uniform(config.initial_low, config.initial_high, size=2)
+        if not is_captured(state, config.beta):
+            return state
+
+
+def validate_start(state: ArrayLike, beta: float, allow_contact: bool = False) -> NDArray[np.float64]:
+    point = np.array(state, dtype=np.float64, copy=True)
+    if point.shape != (2,) or not np.all(np.isfinite(point)):
+        raise ValueError("Initial state must be a finite vector of shape (2,)")
+    if is_captured(point, beta) and not (allow_contact and np.hypot(*point) >= beta - 1e-14):
+        raise ValueError("Initial state must be outside the capture circle")
+    return point
+
+
+def clip_control(value: ArrayLike, bound: float, name: str) -> float:
+    control = np.asarray(value, dtype=np.float64)
+    if control.shape not in ((), (1,)) or not np.all(np.isfinite(control)):
+        raise ValueError(f"{name} must be a finite scalar or a vector of shape (1,)")
+    return float(np.clip(control.item(), -bound, bound))
+
+
+def capture_state(endpoint: ArrayLike, beta: float) -> NDArray[np.float64]:
+    """Remove root-solver roundoff at the capture boundary."""
+    state = np.asarray(endpoint, dtype=np.float64)
+    return state * (np.nextafter(beta, 0.0) / np.linalg.norm(state))
+
+
 def _rk4_path(
     state: NDArray[np.float64], phi: float, psi: float, gamma: float, dt: float
 ) -> NDArray[np.float64]:
@@ -215,34 +248,12 @@ class HomicidalChauffeurEnv(gym.Env[Observation, NDArray[np.float32]]):
         strictly outside the capture circle. Random starts use the configured square.
         """
         super().reset(seed=seed)
-        if options is not None and "state" in options:
-            state = np.array(options["state"], dtype=np.float64, copy=True)
-            if state.shape != (2,) or not np.all(np.isfinite(state)):
-                raise ValueError("Initial state must be a finite vector of shape (2,)")
-            allow_contact = options.get("allow_contact", False)
-            if is_captured(state, self.config.beta) and not (
-                allow_contact and np.hypot(*state) >= self.config.beta - 1e-14
-            ):
-                raise ValueError("Initial state must be outside the capture circle")
-        else:
-            while True:
-                state = self.np_random.uniform(
-                    self.config.initial_low, self.config.initial_high, size=2
-                )
-                if not is_captured(state, self.config.beta):
-                    break
+        state = initial_state(self.config, self.np_random, options)
         self._state = state
         self.elapsed_time = 0.0
         self.step_count = 0
         self.termination_reason = None
         return self._observation(), self._info()
-
-    @staticmethod
-    def _control(value: ArrayLike, bound: float, name: str) -> float:
-        control = np.asarray(value, dtype=np.float64)
-        if control.shape not in ((), (1,)) or not np.all(np.isfinite(control)):
-            raise ValueError(f"{name} must be a finite scalar or a vector of shape (1,)")
-        return float(np.clip(control.item(), -bound, bound))
 
     def _require_active(self) -> None:
         if self._state is None or self.termination_reason is not None:
@@ -250,7 +261,7 @@ class HomicidalChauffeurEnv(gym.Env[Observation, NDArray[np.float32]]):
 
     def step(self, action: NDArray[np.float32]) -> Transition:
         self._require_active()
-        phi = self._control(action, 1.0, "phi")
+        phi = clip_control(action, 1.0, "phi")
         psi = 0.0 if self.evader_policy is None else self.evader_policy(self._observation())
         return self.step_controls(phi, psi)
 
@@ -265,8 +276,8 @@ class HomicidalChauffeurEnv(gym.Env[Observation, NDArray[np.float32]]):
         recompute controls there. This event alone does not end the episode.
         """
         self._require_active()
-        phi = self._control(phi, 1.0, "phi")
-        psi = self._control(psi, np.pi, "psi")
+        phi = clip_control(phi, 1.0, "phi")
+        psi = clip_control(psi, np.pi, "psi")
         remaining = self.config.horizon - self.elapsed_time
         # Avoid an extra step caused by accumulated floating-point roundoff.
         at_horizon = remaining <= self.config.dt + 1e-12
@@ -311,8 +322,7 @@ class HomicidalChauffeurEnv(gym.Env[Observation, NDArray[np.float32]]):
         truncated = self.elapsed_time >= self.config.horizon and not terminated
         self.step_count += 1
         if terminated:
-            # Remove root-solver roundoff at the capture boundary.
-            self._state *= np.nextafter(self.config.beta, 0.0) / np.linalg.norm(self._state)
+            self._state = capture_state(self._state, self.config.beta)
             self.termination_reason = "capture"
         elif truncated:
             self.termination_reason = "time_limit"
