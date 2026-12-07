@@ -16,7 +16,6 @@ from chauffeur_evader.callbacks import TrainingSnapshots
 from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
 from chauffeur_evader.checkpoints import write_main_manifest
 from chauffeur_evader.protocol import MAIN, ROOT, check_budgets
-from chauffeur_evader.rewards import main_training_env
 
 
 def train_main(output: Path, seed: int, budgets: tuple[int, ...] | None = None) -> None:
@@ -32,42 +31,17 @@ def train_main(output: Path, seed: int, budgets: tuple[int, ...] | None = None) 
         path.relative_to(ROOT).as_posix(): sha256(path.read_bytes()).hexdigest()
         for path in sorted((ROOT / "chauffeur_evader").rglob("*.py"))
     }
-    train_ppo(
-        output,
-        seed,
-        MAIN.training.architecture,
-        MAIN.reward.shaping,
-        budgets,
-        MAIN.clearance,
-        main_training_env(),
-        asdict(MAIN.ppo),
-        stop_on_unsupported=True,
-    )
-    write_main_manifest(output, seed, budgets, source_sha256)
-
-
-def train_ppo(
-    output: Path,
-    seed: int,
-    architecture: str,
-    reward: str,
-    budgets: tuple[int, ...],
-    clearance: float,
-    env: ChauffeurPPOEnv,
-    ppo: dict,
-    *,
-    stop_on_unsupported: bool = False,
-) -> None:
-    """Run one learn call using the selected environment and PPO settings."""
+    env = ChauffeurPPOEnv()
+    ppo = asdict(MAIN.ppo)
     output.mkdir(parents=True)
     settings = {
         "seed": seed,
         "budgets": budgets,
-        "architecture": architecture,
-        "reward": reward,
+        "architecture": MAIN.training.architecture,
+        "reward": MAIN.reward.shaping,
         "ppo": ppo,
         "environment": asdict(env.config),
-        "clearance": clearance,
+        "clearance": MAIN.clearance,
         "stable_baselines3": stable_baselines3.__version__,
         "torch": torch.__version__,
         "torch_threads": torch.get_num_threads(),
@@ -76,7 +50,7 @@ def train_ppo(
     (output / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     diagnostics = TrainingSnapshots(
         {steps: output / f"ppo-{steps}.zip" for steps in budgets[:-1]},
-        stop_on_unsupported=stop_on_unsupported,
+        stop_on_unsupported=True,
     )
     options = dict(ppo)
     policy, net_arch = options.pop("policy"), options.pop("net_arch")
@@ -85,7 +59,7 @@ def train_ppo(
         model.set_logger(configure(str(output), ["csv"]))
         started = perf_counter()
         model.learn(total_timesteps=budgets[-1], callback=diagnostics)
-        failure = diagnostics.first_unsupported if stop_on_unsupported else None
+        failure = diagnostics.first_unsupported
         if failure is None:
             model.save(output / f"ppo-{budgets[-1]}.zip")
     report_path = output / "training.json"
@@ -96,3 +70,4 @@ def train_ppo(
             f"PPO training stopped at decision {failure['decision']}: unsupported evader response. "
             f"See {report_path}"
         )
+    write_main_manifest(output, seed, budgets, source_sha256)

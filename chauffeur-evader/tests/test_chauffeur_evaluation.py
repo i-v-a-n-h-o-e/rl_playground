@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import unittest
 
-from chauffeur_evader.chauffeur_classical import Policy, Rollout, State, TrajectoryPoint
 from chauffeur_evader.chauffeur_evaluation import (
     EpisodeResult,
     compare,
@@ -57,15 +56,13 @@ class ChauffeurEvaluationTests(unittest.TestCase):
         self.assertIsNone(candidate[1].capture_time)
         self.assertIsNone(candidate[2].capture_time)
 
-    def test_evaluation_uses_protected_pedestrian_and_can_replay_original(self) -> None:
+    def test_evaluation_uses_protected_pedestrian(self) -> None:
         start = (0.45, 1.0)
         (protected,) = evaluate_pursuer(heuristic_pursuer, [start])
         self.assertEqual(protected.outcome, "time_limit")
         self.assertEqual(
             evaluate_ppo(lambda z, c, _: heuristic_pursuer(z, c), [start]), [protected]
         )
-        (original,) = evaluate_pursuer(heuristic_pursuer, [start], clearance=0)
-        self.assertAlmostEqual(original.capture_time, 1.460551, places=6)
 
     def test_heuristic_nearly_zero_steering_during_capture(self) -> None:
         # The event must remain well conditioned as the steering approaches zero.
@@ -73,25 +70,18 @@ class ChauffeurEvaluationTests(unittest.TestCase):
         self.assertEqual(result.outcome, "capture")
         self.assertAlmostEqual(result.capture_time, 4.00438, places=5)
 
-    def test_custom_rollout_preserves_start_and_capture_time(self) -> None:
+    def test_rollout_preserves_start_and_capture_time(self) -> None:
         starts = [(2.0, -2.0), (0.0, 0.4)]
         config = GameConfig(horizon=0.4)
 
-        def rollout(pursuer: Policy, start: State, settings: GameConfig) -> Rollout:
-            self.assertIs(pursuer, heuristic_pursuer)
+        def steering(state, settings):
             self.assertIs(settings, config)
-            initial = TrajectoryPoint(0.0, start)
-            if start == starts[0]:
-                return Rollout("time_limit", (initial, TrajectoryPoint(settings.horizon, (2, -3))))
-            return Rollout("capture", (initial, TrajectoryPoint(0.2, (0, 0.3))))
+            return heuristic_pursuer(state, settings)
 
-        self.assertEqual(
-            evaluate_pursuer(heuristic_pursuer, iter(starts), config, rollout=rollout),
-            [
-                EpisodeResult(starts[0], "time_limit", None),
-                EpisodeResult(starts[1], "capture", 0.2),
-            ],
-        )
+        timeout, capture = evaluate_pursuer(steering, iter(starts), config)
+        self.assertEqual(timeout, EpisodeResult(starts[0], "time_limit", None))
+        self.assertEqual((capture.start, capture.outcome), (starts[1], "capture"))
+        self.assertAlmostEqual(capture.capture_time, 0.2)
 
     def test_paired_metrics_distinguish_unknown_results_and_use_common_captures(
         self,

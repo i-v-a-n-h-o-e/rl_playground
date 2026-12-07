@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import hypot
 from typing import Any
 
 import gymnasium as gym
@@ -9,16 +10,17 @@ import numpy as np
 from gymnasium import spaces
 from numpy.typing import NDArray
 
-from chauffeur_evader.episode import FeedbackEpisode, Outcome, requested_radius
+from chauffeur_evader.episode import FeedbackEpisode, Outcome
 from chauffeur_evader.homicidal_chauffeur import GameConfig, Observation, Transition, initial_state
 from chauffeur_evader.policy import State, check_parameters
 from chauffeur_evader.protocol import MAIN
+from chauffeur_evader.rewards import potential
 
 
 def ppo_observation(state: State, config: GameConfig, elapsed_time: float) -> Observation:
     x, y = state
     r = np.hypot(x, y)
-    scale = max(abs(config.initial_low), abs(config.initial_high), config.beta)
+    scale = MAIN.observation.distance_scale
     x_scaled, y_scaled, r_scaled = (2 / np.pi) * np.arctan2((x, y, r), scale)
     time_left = max(0.0, config.horizon - elapsed_time) / config.horizon
     return np.array([x_scaled, y_scaled, r_scaled, x / r, y / r, time_left], dtype=np.float32)
@@ -27,13 +29,10 @@ def ppo_observation(state: State, config: GameConfig, elapsed_time: float) -> Ob
 class ChauffeurPPOEnv(gym.Env[Observation, NDArray[np.float32]]):
     """Control phi against the same classical pedestrian used in evaluation."""
 
-    def __init__(
-        self, config: GameConfig = MAIN.game, *, clearance: float = MAIN.clearance
-    ) -> None:
+    def __init__(self, config: GameConfig = MAIN.game) -> None:
         super().__init__()
         check_parameters(config)
         self.config = config
-        self._requested_radius = requested_radius(config, clearance)
         self._episode: FeedbackEpisode | None = None
         self.action_space = spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
         self.observation_space = spaces.Box(
@@ -80,13 +79,14 @@ class ChauffeurPPOEnv(gym.Env[Observation, NDArray[np.float32]]):
     ) -> tuple[Observation, dict[str, Any]]:
         super().reset(seed=seed)
         state = initial_state(self.config, self.np_random, options)
-        self._episode = FeedbackEpisode(state, self.config, self._requested_radius)
+        self._episode = FeedbackEpisode(state, self.config)
         return self._snapshot()
 
     def step(self, action: Observation) -> Transition:
         """Both capture and the finite-horizon deadline are terminal for PPO."""
         if self.termination_reason is not None:
             raise gym.error.ResetNeeded("Call reset() before starting a new episode")
+        before = potential(hypot(*self.episode.state))
         step = self.episode.step(action)
         observation, info = self._snapshot()
         point = step.point
@@ -97,5 +97,9 @@ class ChauffeurPPOEnv(gym.Env[Observation, NDArray[np.float32]]):
             event=point.event,
             axis_crossing=point.axis_crossing,
         )
-        reward = float(step.termination_reason == "capture") - step.dt / self.config.horizon
-        return observation, reward, step.terminated or step.truncated, False, info
+        terminal = step.terminated or step.truncated
+        base = float(step.termination_reason == "capture") - step.dt / self.config.horizon
+        info["base_reward"] = base
+        after = MAIN.reward.terminal_potential if terminal else potential(info["distance"])
+        reward = base + (MAIN.ppo.gamma * after - before)
+        return observation, reward, terminal, False, info

@@ -31,7 +31,7 @@ class ChauffeurPPOTests(unittest.TestCase):
             decisions.append((observation, action))
             return action
 
-        (run,) = _ppo_rollouts(record, [start], env.config, clearance=0.001)
+        (run,) = _ppo_rollouts(record, [start], env.config)
         obs, reset = env.reset(options={"state": start})
         self.assertEqual((reset["elapsed_time"], reset["step_count"]), (0.0, 0))
         for (before, after), (expected_obs, action) in zip(
@@ -50,12 +50,15 @@ class ChauffeurPPOTests(unittest.TestCase):
                 (terminated, truncated, info["termination_reason"]), (last, False, reason)
             )
             expected_reward = float(reason == "capture") - info["dt"] / env.config.horizon
-            self.assertAlmostEqual(reward, expected_reward)
+            self.assertAlmostEqual(info["base_reward"], expected_reward)
+            initial = 0.1 / (1 + (np.hypot(*before.state) - 0.3) / 4)
+            final = 0 if last else 0.1 / (1 + (info["distance"] - 0.3) / 4)
+            self.assertAlmostEqual(reward, expected_reward + (0.99 * final - initial))
         return run
 
     def test_protected_steps_and_reset_across_barrier_and_capture(self) -> None:
         # Reuse one training env. Each evaluation rollout starts fresh.
-        env = ChauffeurPPOEnv(clearance=0.001)
+        env = ChauffeurPPOEnv()
         x, y = geometry().b(1)
         p = USABLE_PART_ANGLE + 1
         near = x + 0.0005 * sin(p), y + 0.0005 * cos(p)
@@ -85,37 +88,34 @@ class ChauffeurPPOTests(unittest.TestCase):
         np.testing.assert_allclose([pt.time for pt in crossing.trajectory], [0, 0.018, 0.020])
 
     def test_protected_p4_off_nominal_interval(self) -> None:
-        start = (0.27991134764129716, 0.12293859570612813)  # P4 at t=1
-        run = self.assert_protected_replay(
-            ChauffeurPPOEnv(clearance=0.001),
-            start,
-            lambda obs, step: 0.9054176807403564 if step == 0 else 1,
+        # Applied turns through virtual entry from the saved P4 report trajectory.
+        # Continue at full right lock after the entry, without loading any weights.
+        turns = (
+            -1.0, -0.9777361154556274, -0.896038830280304,
+            -0.8113781213760376, -0.7238255143165588, -0.633515477180481,
+            -0.540658712387085, -0.4455406665802002, -0.3484981954097748,
+            -0.24987362325191498, -0.1499442458152771, -0.04883942753076553,
+            0.05354200303554535, 0.15760451555252075, 0.2641132175922394,
+            0.3643479645252228, 0.4629124104976654, 0.5635710954666138,
+            0.6692401170730591, 0.782336950302124, 0.9054176807403564,
         )
-        entry, following = run.trajectory[1:3]
+        run = self.assert_protected_replay(
+            ChauffeurPPOEnv(), (0.45, 1), lambda obs, step: turns[step] if step < len(turns) else 1
+        )
+        self.assertEqual((run.outcome, run.trajectory[-1].time), ("time_limit", 20.0))
+        before, entry, following = run.trajectory[20:23]
+        self.assertAlmostEqual(before.time, 1.0, places=12)
+        np.testing.assert_allclose(
+            before.state, (0.27991134764129716, 0.12293859570612813), rtol=0, atol=1e-13
+        )
+        self.assertAlmostEqual(entry.phi, 0.905418, places=5)
         self.assertEqual(entry.event, "virtual_entry")
-        self.assertAlmostEqual(entry.time, 0.036148675, places=9)
+        self.assertAlmostEqual(entry.time - before.time, 0.036148675, places=9)
         self.assertAlmostEqual(np.hypot(*entry.state), 0.301, places=13)
         self.assertAlmostEqual(following.psi, 0.469786958, places=8)
 
-    def test_seed_43_checkpoint_replays_protected_p4(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        checkpoint = root / "data/chauffeur-task10/length-wide-potential/seed-43/ppo-262144.zip"
-        if not checkpoint.exists():
-            self.skipTest("Local Task 10 checkpoint is required for the replay")
-        env = ChauffeurPPOEnv(clearance=0.001)
-        model = PPO.load(checkpoint, env=env, device="cpu")
-        self.assertEqual((model.seed, model.num_timesteps), (43, 262144))
-        run = self.assert_protected_replay(
-            env, (0.45, 1), lambda obs, _: model.predict(obs, deterministic=True)[0].item()
-        )
-        before, hit = next((a, b) for a, b in pairwise(run.trajectory) if abs(a.time - 1) < 1e-12)
-        self.assertAlmostEqual(hit.phi, 0.905418, places=5)
-        self.assertEqual(hit.event, "virtual_entry")
-        self.assertAlmostEqual(hit.time - before.time, 0.036148675, delta=1e-7)
-        self.assertEqual((run.outcome, run.trajectory[-1].time), ("time_limit", 20.0))
-
     def test_scaled_observations_and_fixed_evader(self) -> None:
-        env = ChauffeurPPOEnv(clearance=0)
+        env = ChauffeurPPOEnv()
         for start in ((1.105240, 2.278470), (6, -8)):
             with self.subTest(start=start):
                 observation, _ = env.reset(options={"state": start})
@@ -135,16 +135,16 @@ class ChauffeurPPOTests(unittest.TestCase):
                 self.assertAlmostEqual(observation[-1], 1 - info["dt"] / env.config.horizon)
 
     def test_positive_axis_crossing_returns_a_new_decision_to_ppo(self) -> None:
-        env = ChauffeurPPOEnv(clearance=0)
+        env = ChauffeurPPOEnv()
         # turn_to_UL with a=0.025, y1=2.3 crosses the axis before dt=0.05.
         env.reset(options={"state": (0.057494026879201826, 2.311782589395382)})
-        _, reward, terminated, truncated, info = env.step(np.array([1.0], dtype=np.float32))
+        _, _, terminated, truncated, info = env.step(np.array([1.0], dtype=np.float32))
         self.assertAlmostEqual(info["psi"], 0.025)
         self.assertEqual(info["state"][0], 0.0)
         self.assertTrue(info["axis_crossing"])
         self.assertEqual((terminated, truncated), (False, False))
         self.assertAlmostEqual(info["dt"], 0.025)
-        self.assertAlmostEqual(reward, -0.025 / env.config.horizon)
+        self.assertAlmostEqual(info["base_reward"], -0.025 / env.config.horizon)
         _, _, _, _, next_info = env.step(np.array([0.0], dtype=np.float32))
         self.assertEqual((next_info["phi"], next_info["psi"], next_info["state"][0]), (0, 0, 0))
         # The event also applies when the chauffeur deviates from the reference.
@@ -155,7 +155,7 @@ class ChauffeurPPOTests(unittest.TestCase):
         self.assertLess(other["dt"], env.config.dt)
 
     def test_axis_pdl_pedestrian_sees_clipped_actual_steering(self) -> None:
-        env = ChauffeurPPOEnv(clearance=0)
+        env = ChauffeurPPOEnv()
         for action, phi, psi in (
             (8, 1, -2.498091545),
             (-8, -1, 2.498091545),
@@ -167,15 +167,15 @@ class ChauffeurPPOTests(unittest.TestCase):
             self.assertAlmostEqual(info["psi"], psi)
 
     def test_barrier_crossing_does_not_repeat_after_snapping_to_the_curve(self) -> None:
-        env = ChauffeurPPOEnv(clearance=0)
+        env = ChauffeurPPOEnv()
         for side in (-1, 1):
             with self.subTest(side=side):
-                # P1 just before the report's first barrier event.
+                # Approach the protective barrier, then depart from the snapped point.
                 env.reset(options={"state": (side * 0.9377220624501995, 1.5130425617408336)})
                 _, _, terminated, truncated, hit = env.step(-side * 0.22327621281147003)
                 self.assertFalse(terminated or truncated)
                 self.assertEqual(hit["event"], "barrier")
-                self.assertAlmostEqual(hit["dt"], 0.004972689, places=8)
+                self.assertAlmostEqual(hit["dt"], 0.005968697457461758, places=8)
 
                 _, _, terminated, truncated, after = env.step(-side * 0.222512885928154)
                 self.assertFalse(terminated or truncated)
@@ -185,28 +185,30 @@ class ChauffeurPPOTests(unittest.TestCase):
     def test_unavailable_evader_is_a_separate_outcome_without_capture_bonus(
         self,
     ) -> None:
-        env = ChauffeurPPOEnv(clearance=0)
+        env = ChauffeurPPOEnv()
         env.reset(options={"state": (0, -3)})
-        with patch("chauffeur_evader.policy.classical_feedback", return_value=None):
+        with patch("chauffeur_evader.policy._feedback", return_value=None):
             _, reward, terminated, truncated, info = env.step(np.zeros(1, dtype=np.float32))
-        self.assertEqual((reward, terminated, truncated), (0.0, True, False))
+        self.assertEqual((info["base_reward"], terminated, truncated), (0.0, True, False))
+        self.assertEqual(reward, -0.1 / (1 + (3 - 0.3) / 4))
         self.assertEqual(info["termination_reason"], "unsupported")
         self.assertEqual(info["elapsed_time"], 0.0)
 
     def test_sb3_does_not_bootstrap_at_the_finite_horizon(self) -> None:
-        env = DummyVecEnv([lambda: ChauffeurPPOEnv(GameConfig(horizon=0.04), clearance=0.001)])
+        env = DummyVecEnv([lambda: ChauffeurPPOEnv(GameConfig(horizon=0.04))])
         env.set_options({"state": (2, -2)})
         env.reset()
         _, rewards, dones, infos = env.step(np.zeros((1, 1), dtype=np.float32))
         self.assertTrue(dones[0])
         self.assertFalse(infos[0]["TimeLimit.truncated"])
         self.assertEqual(infos[0]["termination_reason"], "time_limit")
-        self.assertEqual(rewards[0], -1.0)
+        self.assertEqual(infos[0]["base_reward"], -1.0)
+        self.assertEqual(rewards[0], np.float32(-1 - 0.1 / (1 + (np.hypot(2, -2) - 0.3) / 4)))
         self.assertEqual(infos[0]["terminal_observation"][-1], 0.0)
         env.close()
 
     def test_representable_large_distance_is_finite(self) -> None:
-        env = ChauffeurPPOEnv(clearance=0)
+        env = ChauffeurPPOEnv()
         start = (1e155, 1e155)
         observation, info = env.reset(options={"state": start})
         self.assertTrue(env.observation_space.contains(observation))
@@ -214,7 +216,7 @@ class ChauffeurPPOTests(unittest.TestCase):
         np.testing.assert_allclose(info["distance"], np.sqrt(2) * 1e155)
 
     def test_reward_and_episode_endings(self) -> None:
-        env = ChauffeurPPOEnv(GameConfig(dt=0.05, horizon=0.12), clearance=0)
+        env = ChauffeurPPOEnv(GameConfig(dt=0.05, horizon=0.12))
         action = np.array([0.0], dtype=np.float32)
         for start, expected_time, expected_flags, reason, expected_return in (
             ((0, 0.34), 0.08, (True, False), "capture", 1 - 0.08 / 0.12),
@@ -224,14 +226,14 @@ class ChauffeurPPOTests(unittest.TestCase):
             with self.subTest(start=start):
                 env.reset(options={"state": start})
                 episode_return = 0.0
-                for index in range(3):
-                    observation, reward, terminated, truncated, info = env.step(action)
-                    episode_return += reward
+                for index in range(4):
+                    observation, _, terminated, truncated, info = env.step(action)
+                    episode_return += info["base_reward"]
                     if terminated or truncated:
                         break
                     self.assertIsNone(info["termination_reason"])
-                    self.assertAlmostEqual(reward, -env.config.dt / env.config.horizon)
-                self.assertEqual(index + 1, 2 if expected_time < 0.12 else 3)
+                    self.assertAlmostEqual(info["base_reward"], -info["dt"] / env.config.horizon)
+                self.assertEqual(index + 1, 4 if start == (0, 0.36) else 3)
                 self.assertEqual((terminated, truncated), expected_flags)
                 self.assertEqual(info["termination_reason"], reason)
                 self.assertAlmostEqual(info["elapsed_time"], expected_time)
@@ -241,7 +243,7 @@ class ChauffeurPPOTests(unittest.TestCase):
                     env.step(action)
 
     def test_capture_at_horizon_after_many_steps(self) -> None:
-        env = ChauffeurPPOEnv(GameConfig(dt=0.02, horizon=4.0), clearance=0)
+        env = ChauffeurPPOEnv(GameConfig(dt=0.02, horizon=4.0))
         action = np.array([0.0], dtype=np.float32)
         for start_y, expected_flags, reason, expected_return in (
             (2.3, (True, False), "capture", 0.0),
@@ -250,20 +252,23 @@ class ChauffeurPPOTests(unittest.TestCase):
             with self.subTest(start_y=start_y):
                 env.reset(options={"state": (0, start_y)})
                 episode_return = 0.0
-                for _ in range(200):
-                    _, reward, terminated, truncated, info = env.step(action)
-                    episode_return += reward
+                for _ in range(201):
+                    _, _, terminated, truncated, info = env.step(action)
+                    episode_return += info["base_reward"]
+                    if terminated:
+                        break
+                self.assertEqual(info["step_count"], 201)
                 self.assertEqual((terminated, truncated), expected_flags)
                 self.assertEqual(info["termination_reason"], reason)
                 self.assertEqual(info["elapsed_time"], env.config.horizon)
                 self.assertAlmostEqual(episode_return, expected_return)
 
     def test_gymnasium_and_sb3_contracts(self) -> None:
-        check_gym_env(ChauffeurPPOEnv(clearance=0), skip_render_check=True)
-        check_sb3_env(ChauffeurPPOEnv(clearance=0))
+        check_gym_env(ChauffeurPPOEnv(), skip_render_check=True)
+        check_sb3_env(ChauffeurPPOEnv())
 
     def test_random_rollouts_have_finite_transitions(self) -> None:
-        env = ChauffeurPPOEnv(clearance=0)
+        env = ChauffeurPPOEnv()
         step_limit = 2 * ceil(env.config.horizon / env.config.dt)
         env.action_space.seed(42)
         for seed in range(42, 58):
@@ -284,7 +289,7 @@ class ChauffeurPPOTests(unittest.TestCase):
                 self.fail("Episode exceeded the horizon")
 
     def test_ppo_accepts_environment(self) -> None:
-        env = ChauffeurPPOEnv(clearance=0.001)
+        env = ChauffeurPPOEnv()
         model = PPO(
             "MlpPolicy",
             env,

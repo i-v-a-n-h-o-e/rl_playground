@@ -4,12 +4,10 @@ from chauffeur_evader.episode import (
     FeedbackEpisode,
     Rollout,
     TrajectoryPoint,
-    requested_radius,
     rollout_classical,
 )
 from chauffeur_evader.policy import (
     DEFAULT_CONFIG,
-    Evader,
     Feedback,
     Policy,
     State,
@@ -20,7 +18,6 @@ from chauffeur_evader.policy import (
 
 __all__ = [
     "DEFAULT_CONFIG",
-    "Evader",
     "Feedback",
     "FeedbackEpisode",
     "Policy",
@@ -30,6 +27,5 @@ __all__ = [
     "classical_evader",
     "classical_feedback",
     "classical_pursuer",
-    "requested_radius",
     "rollout_classical",
 ]

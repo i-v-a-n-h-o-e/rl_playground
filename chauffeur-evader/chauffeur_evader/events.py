@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from math import acos, atan2, ceil, cos, hypot, pi, sin
-from typing import Literal
 
 import numpy as np
 
@@ -29,7 +28,6 @@ CONTACT_EPS = 5e-14
 PDL_MESH_TOL = 2e-6
 PDL_VALUE_TOL = 2e-7
 
-Mode = Literal["first_contact", "merz"]
 PDLDifference = Callable[[Point, Geometry], float | None]
 
 
@@ -317,8 +315,6 @@ def first_event(
     junction: tuple[float, Point] | None,
     on_circle: bool,
     guard: tuple[int, float] | None,
-    mode: Mode,
-    slide_el: bool,
     virtual_radius: float | None,
     pdl_difference: PDLDifference,
 ) -> tuple[Point, float, bool, str | None]:
@@ -340,11 +336,8 @@ def first_event(
     path = _path(state, phi, psi)
     event = None
     endpoint = None
-    contact_mode = mode == "first_contact" or virtual_radius is not None
-
     side = -1 if state[0] < 0 else 1
     on_guard = guard is not None and side * phi == 1
-    slide = nominal_branch == "SE_follow" or (slide_el and nominal_branch in ("EL", "L"))
     if on_circle:
         theta = atan2(abs(state[0]), state[1])
         alpha = acos(max(-1.0, min(1.0, cos(theta) / GAMMA)))
@@ -379,24 +372,6 @@ def first_event(
                 break
         x, y = g.b(max(0.0, s - dt))
         endpoint = side * x, y
-    elif nominal_branch == "SE_follow":
-        _, t = g.se.project((abs(state[0]), state[1]))
-        if t <= dt:
-            dt, event = t, "G"
-        endpoint = g.se.at(max(0.0, t - dt))
-        if state[0] < 0:
-            endpoint = -endpoint[0], endpoint[1]
-    elif slide_el and nominal_branch in ("EL", "L"):
-        _, t = g.el.project((abs(state[0]), state[1]))
-        if t <= dt:
-            dt, event = t, "B"
-        endpoint = g.el.at(max(0.0, t - dt))
-        if state[0] < 0:
-            endpoint = -endpoint[0], endpoint[1]
-    elif mode == "merz" and nominal_branch == "B":
-        # Merz's short turn away from B before taking the outgoing arc.
-        dt = min(dt, step_size / 20)
-        endpoint = path(dt)
     elif junction is not None and 0 < junction[0] <= dt + 1e-10:
         dt = min(dt, junction[0])
         endpoint = junction[1]
@@ -416,7 +391,7 @@ def first_event(
     # barrier on every free move, including a nominal fast-side course.
     known_junction = junction is not None or nominal_branch == "UL"
     search_lines = endpoint is None and not known_junction
-    if search_lines or (rho > BETA and not (on_circle or on_guard or slide)):
+    if search_lines or (rho > BETA and not (on_circle or on_guard)):
         crossing = _line_event(
             path, dt, g, phi, psi, guard_only=not search_lines, pdl_difference=pdl_difference
         )
@@ -426,7 +401,7 @@ def first_event(
         endpoint = path(dt)
 
     terminal = False
-    if not on_circle and not slide:
+    if not on_circle:
         if virtual_radius is not None and not on_guard:
             hit = _circle_hit(path, phi, psi, dt, virtual_radius)
             if hit is not None:
@@ -437,20 +412,12 @@ def first_event(
                     "exit": "virtual_exit",
                     "tangent": "safe_contact",
                 }[kind]
-        if contact_mode:
-            terminal = event == "contact" and rho == BETA
-            if not terminal:
-                hit = _circle_hit(path, phi, psi, dt, BETA)
-                if hit is not None:
-                    dt = hit[0]
-                    endpoint, terminal, event = path(dt), True, "contact"
-        elif (event != "contact" and hypot(*endpoint) < BETA - TOL) or (
-            hypot(*endpoint) <= BETA + CONTACT_EPS
-            and atan2(abs(endpoint[0]), endpoint[1]) < USABLE_PART_ANGLE - TOL
-        ):
+        terminal = event == "contact" and rho == BETA
+        if not terminal:
             hit = _circle_hit(path, phi, psi, dt, BETA)
-            dt = dt if hit is None else hit[0]
-            endpoint, terminal, event = path(dt), True, "contact"
+            if hit is not None:
+                dt = hit[0]
+                endpoint, terminal, event = path(dt), True, "contact"
     if event == "contact" and not terminal:
         event = "safe_contact"
     return endpoint, dt, terminal, event

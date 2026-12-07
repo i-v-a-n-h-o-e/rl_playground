@@ -119,23 +119,9 @@ def verify_series(directory, *, current):
     source_path = directory / "source-sha256.json"
     if current and digest(source_path) != MAIN.reference_provenance.source_fingerprint_sha256:
         sources = json.loads(source_path.read_text())
-        for name in (
-            "callbacks",
-            "checkpoints",
-            "chauffeur_classical",
-            "chauffeur_theory",
-            "homicidal_chauffeur",
-            "chauffeur_ppo",
-            "chauffeur_evaluation",
-            "chauffeur_ppo_tuning",
-            "chauffeur_task10/common",
-            "chauffeur_task10/clearance",
-            "protocol",
-            "rewards",
-            "training",
-        ):
-            source = f"chauffeur_evader/{name}.py"
-            if sources.get(source) != digest(ROOT / source):
+        for path in sorted((ROOT / "chauffeur_evader").rglob("*.py")):
+            source = path.relative_to(ROOT).as_posix()
+            if sources.get(source) != digest(path):
                 raise ValueError(f"Saved 09 uses different code: {source}")
     manifest = {
         path: sha
@@ -150,7 +136,8 @@ def verify_series(directory, *, current):
 
 def load_models(series):
     import torch
-    from chauffeur_evader.checkpoints import load_checkpoint
+
+    from chauffeur_evader.checkpoints import _load_recorded_checkpoint
     from chauffeur_evader.protocol import Checkpoint
 
     torch.set_num_threads(1)
@@ -190,7 +177,7 @@ def load_models(series):
                     or directory / entry["settings"] != settings
                 ):
                     raise ValueError(f"Unexpected checkpoint identity: {path}")
-                models[label], identity = load_checkpoint(
+                models[label], identity = _load_recorded_checkpoint(
                     path,
                     Checkpoint(entry["path"], entry["sha256"], seed, budget, BUDGETS[-1]),
                     training["ppo"],
@@ -208,7 +195,7 @@ def load_models(series):
     control = json.loads(fixed_path.read_text())["control"]
     fixed = control["checkpoints"][str(REPORT_SEED)]
     archive = ROOT / fixed["path"]
-    models["archive"], identity = load_checkpoint(
+    models["archive"], identity = _load_recorded_checkpoint(
         archive,
         Checkpoint(fixed["path"], fixed["sha256"], REPORT_SEED, BUDGETS[-1], BUDGETS[-1]),
         control["ppo"],
@@ -231,7 +218,7 @@ def model_rollouts(model, starts):
         action, _ = model.predict(observation, deterministic=True)
         return float(action.item())
 
-    return _ppo_rollouts(predict, starts, DEFAULT_CONFIG, clearance=CLEARANCE)
+    return _ppo_rollouts(predict, starts, DEFAULT_CONFIG)
 
 
 def evaluate(output, series, *, smoke):
@@ -254,7 +241,6 @@ def evaluate(output, series, *, smoke):
                         baselines[driver],
                         starts.values(),
                         DEFAULT_CONFIG,
-                        clearance=CLEARANCE,
                     )
                     if driver in baselines
                     else model_rollouts(models[driver], starts.values())

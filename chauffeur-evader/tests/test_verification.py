@@ -5,13 +5,14 @@ from dataclasses import asdict
 from shutil import copyfile
 
 import pytest
-from chauffeur_evader import checkpoints
-from chauffeur_evader.chauffeur_evaluation import EpisodeResult
-from chauffeur_evader.protocol import MAIN, MAIN_PATH, load_protocol, read_json
-from chauffeur_evader.rewards import main_training_env
 from reference import digest, manifest
 from stable_baselines3 import PPO
 from verify import check_protocol, compare_driver
+
+from chauffeur_evader import checkpoints
+from chauffeur_evader.chauffeur_evaluation import EpisodeResult
+from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
+from chauffeur_evader.protocol import MAIN, MAIN_PATH, load_protocol, read_json
 
 
 def test_model_preflight(tmp_path, monkeypatch):
@@ -43,7 +44,7 @@ def test_run_checkpoint_compatibility_and_identity(tmp_path):
     path = tmp_path / "checkpoint.zip"
     settings = asdict(MAIN.ppo)
     policy, net_arch = settings.pop("policy"), settings.pop("net_arch")
-    with main_training_env() as env:
+    with ChauffeurPPOEnv() as env:
         model = PPO(policy, env, seed=43, policy_kwargs={"net_arch": net_arch}, **settings)
         model.num_timesteps = model._total_timesteps = MAIN.ppo.n_steps
         model._n_updates = MAIN.ppo.n_epochs

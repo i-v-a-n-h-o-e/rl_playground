@@ -33,15 +33,14 @@ from chauffeur_evader.events import (
     CONTACT_EPS,
     PDL_MESH_TOL,
     PDL_VALUE_TOL,
-    Mode,
     barrier_parameter,
 )
 from chauffeur_evader.homicidal_chauffeur import GameConfig, clip_control, is_captured
+from chauffeur_evader.protocol import MAIN
 
-DEFAULT_CONFIG = GameConfig(gamma=GAMMA, beta=BETA)
+DEFAULT_CONFIG = MAIN.game
 State = Point
 Policy = Callable[[State, GameConfig], float | None]
-Evader = Callable[[State, GameConfig, float], float | None]
 
 
 @dataclass(frozen=True)
@@ -220,26 +219,19 @@ def _throw(z: State, g: Geometry, away: Feedback) -> Feedback:
     return throw if throw.time_to_capture < away.time_to_capture else away
 
 
-def classical_feedback(
-    state: State,
-    config: GameConfig = DEFAULT_CONFIG,
-    *,
-    mode: Mode = "first_contact",
-    slide_el: bool = False,
-    follow_se: bool = False,
-    virtual_radius: float | None = None,
-) -> Feedback | None:
-    """Return branch, actions and continuous characteristic time; None if unresolved.
-
-    For a nominal safe contact, the value includes Merz's continuation even
-    when the simulator ends at first contact. An optional virtual radius keeps
-    the evader at a positive distance from the true capture disk.
-    """
+def classical_feedback(state: State, config: GameConfig = DEFAULT_CONFIG) -> Feedback | None:
+    """True-target characteristics used by the classical driver."""
     check_parameters(config)
+    return _feedback(state, None)
+
+
+def _feedback(
+    state: State, virtual_radius: float | None, *, protect_barrier: bool = False
+) -> Feedback | None:
     x, y = map(float, state)
     if not (isfinite(x) and isfinite(y)):
         raise ValueError("Classical feedback requires finite coordinates")
-    if mode == "first_contact" and is_captured((x, y), config.beta):
+    if is_captured((x, y), BETA):
         return Feedback("capture", None, None, 0.0)
 
     radius = BETA if virtual_radius is None else virtual_radius
@@ -250,7 +242,7 @@ def classical_feedback(
     z = abs(x), y
     s = barrier_parameter(z, g, CONTACT_EPS if radius > BETA else 2e-8)
     rear_circle = False
-    if mode == "merz" or radius > BETA:
+    if protect_barrier or radius > BETA:
         distance = hypot(*z)
         if distance < radius - TOL:
             return Feedback("capture", None, None, 0.0)
@@ -260,7 +252,7 @@ def classical_feedback(
                 if radius == BETA:
                     return Feedback("capture", None, None, 0.0)
                 if s is None:
-                    return classical_feedback(state, config)
+                    return _feedback(state, None)
                 # Just before Q, r-rho is quadratic and can round to zero.
             elif theta <= g.alpha_m - g.a_m + CONTACT_EPS:
                 alpha = acos(max(-1.0, min(1.0, cos(theta) / GAMMA)))
@@ -289,8 +281,6 @@ def classical_feedback(
         if y <= g.y_l + TOL:
             f = _upper((0.0, y), g, "L" if abs(y - g.y_l) <= TOL else "axis_PDL")
             if f is not None:
-                if slide_el and f.branch == "L":
-                    return replace(f, phi=0.5, psi=0.0)
                 return replace(f, alternate_psi=wrap(-f.psi))
         return None
 
@@ -309,7 +299,7 @@ def classical_feedback(
             ),
             "barrier",
         )
-        if mode == "first_contact" and radius == BETA:
+        if radius == BETA and not protect_barrier:
             if s <= A_TIME + 1e-8:
                 f = Feedback(label, 1, wrap(USABLE_PART_ANGLE + s), s, (s, g.b(0)))
             else:
@@ -333,16 +323,10 @@ def classical_feedback(
                 f = replace(other, branch=label)
     elif g.el.near(z) is not None:
         f = _upper(z, g, "EL")
-        if slide_el and f is not None:
-            f = replace(f, phi=el_controls(z)[0], psi=el_controls(z)[1], junction=None)
     elif rear_circle or g.slow_side(z):
         f = _away(z, g)
         if f is not None:
             f = _throw(z, g, f)
-            if follow_se and f.branch in ("SE", "D"):
-                t = g.se.near(z, 2e-7)
-                _, p = g.se_endpoint(t)
-                f = replace(f, branch="SE_follow", phi=1, psi=p, junction=None)
     else:
         f = _primary(z, radius) or _upper(z, g)
 
@@ -367,14 +351,17 @@ def classical_pursuer(state: State, config: GameConfig = DEFAULT_CONFIG) -> floa
 def classical_evader(
     state: State, config: GameConfig = DEFAULT_CONFIG, phi: float | None = None
 ) -> float | None:
-    f = classical_feedback(state, config)
-    return (
-        f.response(f.phi if phi is None else phi) if f is not None and f.phi is not None else None
-    )
+    """Pedestrian response at a fresh start. Later decisions need the episode radius."""
+    check_parameters(config)
+    if phi is None:
+        phi = classical_pursuer(state, config)
+    radius, guard = select_radius(state)
+    return _controls(state, phi, virtual_radius=radius, true_barrier=guard)[2]
 
 
-def select_radius(state: State, requested: float) -> tuple[float | None, tuple[int, float] | None]:
+def select_radius(state: State) -> tuple[float | None, tuple[int, float] | None]:
     """Defer the radius on the true barrier and return its guard for this decision."""
+    requested = BETA + MAIN.clearance
     coords = barrier_coordinates((abs(state[0]), state[1]))
     room = hypot(*state) - BETA
     guard = None
@@ -393,45 +380,30 @@ def select_radius(state: State, requested: float) -> tuple[float | None, tuple[i
     return None, guard
 
 
-def controls(
+def _controls(
     state: State,
-    config: GameConfig,
     action: ArrayLike | None,
     *,
     virtual_radius: float | None,
     true_barrier: tuple[int, float] | None,
-    use_reference: bool,
-    evader: Evader | None,
-    mode: Mode,
-    slide_el: bool,
-    follow_se: bool,
 ) -> tuple[Feedback | None, float | None, float | None]:
     """Choose the pedestrian's branch and course for the applied steering."""
-    feedback = classical_feedback(
-        state,
-        config,
-        mode=mode,
-        slide_el=slide_el,
-        follow_se=follow_se,
-        virtual_radius=virtual_radius,
-    )
-    if use_reference:
-        action = feedback.phi if feedback else None
-    if action is None:
+    feedback = _feedback(state, virtual_radius)
+    if action is None or (feedback is not None and feedback.branch == "capture"):
         return feedback, None, None
     phi = clip_control(action, 1.0, "phi")
+    # Departing the true barrier opens room on the slow side. Use its
+    # characteristic for this decision only, while radius selection is deferred.
     if (
         true_barrier is not None
         and 0 < true_barrier[1] < BARRIER_END_TIME
         and true_barrier[0] * phi < 1
-        and mode == "first_contact"
-        and evader is None
     ):
-        slow = classical_feedback(state, config, mode="merz")
+        slow = _feedback(state, None, protect_barrier=True)
         if slow is not None:
+            if slow.psi is None:
+                # Near tangency the continuation can lack a course outside the disk.
+                return None, phi, None
             feedback = replace(slow, guard=true_barrier)
-    if evader is not None:
-        psi = evader(state, config, phi)
-    else:
-        psi = feedback.response(phi) if feedback is not None else None
+    psi = feedback.response(phi) if feedback is not None else None
     return feedback, phi, clip_control(psi, pi, "psi") if psi is not None else None

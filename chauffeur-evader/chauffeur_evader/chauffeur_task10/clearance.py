@@ -31,7 +31,7 @@ from chauffeur_evader.chauffeur_evaluation import (
     compare,
     heuristic_pursuer,
 )
-from chauffeur_evader.checkpoints import load_checkpoint, load_main_checkpoint
+from chauffeur_evader.checkpoints import _load_recorded_checkpoint, load_main_checkpoint
 from chauffeur_evader.protocol import MAIN, ROOT, Checkpoint
 from chauffeur_evader.training import train_main
 
@@ -190,7 +190,7 @@ def run(output: Path, *, smoke: bool) -> None:
                 record(
                     policy,
                     dataset,
-                    _ppo_rollouts(predict, cases.values(), MAIN.game, clearance=CLEARANCE),
+                    _ppo_rollouts(predict, cases.values(), MAIN.game),
                 )
 
         for policy, pursuer in (("classical", classical_pursuer), ("heuristic", heuristic_pursuer)):
@@ -199,14 +199,14 @@ def run(output: Path, *, smoke: bool) -> None:
                 record(
                     policy,
                     dataset,
-                    _pursuer_rollouts(pursuer, cases.values(), MAIN.game, clearance=CLEARANCE),
+                    _pursuer_rollouts(pursuer, cases.values(), MAIN.game),
                 )
 
         archive_budget = control["decisions"]
         evaluate_checkpoint(
             "archive-seed-43",
             archive_path,
-            load_checkpoint(
+            _load_recorded_checkpoint(
                 archive_path,
                 Checkpoint(archive["path"], archive["sha256"], ARCHIVE_SEED, archive_budget, archive_budget),
                 control["ppo"],

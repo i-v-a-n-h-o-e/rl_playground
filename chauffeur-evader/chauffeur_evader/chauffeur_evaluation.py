@@ -8,7 +8,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from math import atan2
 from pathlib import Path
 from statistics import mean
@@ -20,7 +20,6 @@ from chauffeur_evader.chauffeur_ppo import ppo_observation
 from chauffeur_evader.episode import (
     Outcome,
     Rollout,
-    requested_radius,
     rollout_classical,
     rollout_feedback,
 )
@@ -35,7 +34,6 @@ GRID_SCALE = MAIN.grid.scale
 GRID_MIN = round(MAIN.game.initial_low * GRID_SCALE)
 GRID_MAX = round(MAIN.game.initial_high * GRID_SCALE)
 TUNING_SEED, TUNING_COUNT = MAIN.tuning.seed, MAIN.tuning.count
-DEFAULT_CLEARANCE = MAIN.clearance
 RolloutPolicy = Callable[[State, GameConfig, Observation], float | None]
 
 
@@ -82,75 +80,45 @@ def evaluate_pursuer(
     pursuer: Policy,
     starts: Iterable[State],
     config: GameConfig = MAIN.game,
-    *,
-    clearance: float = DEFAULT_CLEARANCE,
-    rollout: Callable[[Policy, State, GameConfig], Rollout] | None = None,
 ) -> list[EpisodeResult]:
-    """Apply one episode protocol to a feedback policy on each start.
-
-    By default, use the shared policy step with the classical pedestrian
-    and mark missing actions unsupported. For another protocol,
-    pass a rollout accepting the pursuer, start and config and returning the
-    trajectory from reset. Use the same rollout for every compared policy.
-    """
-    return [
-        _episode_result(run)
-        for run in _pursuer_rollouts(pursuer, starts, config, rollout, clearance=clearance)
-    ]
+    """Apply the shared episode protocol and mark missing actions unsupported."""
+    return [_episode_result(run) for run in _pursuer_rollouts(pursuer, starts, config)]
 
 
 def _pursuer_rollouts(
-    pursuer: Policy,
-    starts: Iterable[State],
-    config: GameConfig,
-    rollout: Callable[[Policy, State, GameConfig], Rollout] | None = None,
-    *,
-    clearance: float = DEFAULT_CLEARANCE,
+    pursuer: Policy, starts: Iterable[State], config: GameConfig
 ) -> Iterator[Rollout]:
-    radius = requested_radius(config, clearance)
     for start in starts:
-        if rollout is None:
-            yield rollout_classical(start, config, pursuer=pursuer, virtual_radius=radius)
-        else:
-            yield rollout(pursuer, start, config)
+        yield rollout_classical(start, config, pursuer=pursuer)
 
 
 def evaluate_ppo(
     policy: RolloutPolicy,
     starts: Iterable[State],
     config: GameConfig = MAIN.game,
-    *,
-    clearance: float = DEFAULT_CLEARANCE,
 ) -> list[EpisodeResult]:
     """Use the same decisions and opponent as the baselines, with PPO observations."""
-    return [
-        _episode_result(run) for run in _ppo_rollouts(policy, starts, config, clearance=clearance)
-    ]
+    return [_episode_result(run) for run in _ppo_rollouts(policy, starts, config)]
 
 
-def evaluate_model(
-    model: PPO, starts: list[State], *, clearance: float = MAIN.clearance
-) -> list[EpisodeResult]:
+def evaluate_model(model: PPO, starts: list[State]) -> list[EpisodeResult]:
     def predict(_state, _config, observation):
         action, _ = model.predict(observation, deterministic=True)
         return float(action.item())
 
-    return evaluate_ppo(predict, starts, clearance=clearance)
+    return evaluate_ppo(predict, starts)
 
 
 def _ppo_rollouts(
     policy: RolloutPolicy,
     starts: Iterable[State],
     config: GameConfig,
-    *,
-    clearance: float = DEFAULT_CLEARANCE,
 ) -> Iterator[Rollout]:
     def steer(state: State, config: GameConfig, elapsed_time: float) -> float | None:
         return policy(state, config, ppo_observation(state, config, elapsed_time))
 
-    radius = requested_radius(config, clearance)
     for start in starts:
-        yield rollout_feedback(start, config, pursuer=steer, virtual_radius=radius)
+        yield rollout_feedback(start, config, pursuer=steer)
 
 
 def _outcome_summary(counts: Counter, total: int) -> dict:
@@ -401,21 +369,8 @@ def _save_maps(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--dt", type=float, default=MAIN.game.dt)
-    parser.add_argument(
-        "--clearance",
-        type=float,
-        default=DEFAULT_CLEARANCE,
-        help="pedestrian clearance above beta (0 replays the original protocol)",
-    )
     ppo_option = parser.add_mutually_exclusive_group()
     ppo_option.add_argument("--checkpoint", type=Path, help="evaluate a checkpoint of the main protocol")
-    ppo_option.add_argument(
-        "--legacy-checkpoint", type=Path, help="explicitly evaluate an older PPO without a run manifest"
-    )
-    ppo_option.add_argument(
-        "--audited-ppo", action="store_true", help="evaluate the verified Task 10 checkpoint (seed 43)"
-    )
     ppo_option.add_argument(
         "--benchmarks", action="store_true", help="plot P1–P8 with the main reference checkpoint"
     )
@@ -425,52 +380,26 @@ def main() -> None:
         "evaluation-benchmarks" if args.benchmarks else "chauffeur_baseline"
     )
 
-    checkpoint = args.checkpoint or args.legacy_checkpoint
-    audited_settings = {}
-    if args.audited_ppo:
-        protocol_path = root / "experiments/chauffeur-task10-v1/protocol.json"
-        control = json.loads(protocol_path.read_text(encoding="utf-8"))["control"]
-        entry = control["checkpoints"]["43"]
-        checkpoint = root / entry["path"]
-        try:
-            with checkpoint.open("rb") as file:
-                digest = hashlib.file_digest(file, "sha256").hexdigest()
-        except OSError as error:
-            parser.error(str(error))
-        if digest != entry["sha256"]:
-            parser.error(f"Checkpoint SHA-256 does not match the audit: {checkpoint}")
-        audited_settings = {
-            "sha256": digest,
-            "architecture": control["architecture"],
-            "training_reward": control["reward"],
-        }
-
     import matplotlib
 
     matplotlib.use("Agg")
-    config = replace(MAIN.game, dt=args.dt)
+    checkpoint = args.checkpoint
+    config = MAIN.game
     run_settings = {
         "config": asdict(config),
         "evader": "classical_evader",
         "mode": "first_contact",
-        "clearance": args.clearance,
+        "clearance": MAIN.clearance,
     }
     predict = None
     if checkpoint is not None or args.benchmarks:
-        if args.audited_ppo or args.legacy_checkpoint:
-            from stable_baselines3 import PPO
+        from chauffeur_evader.checkpoints import load_main_checkpoint
 
-            model = PPO.load(checkpoint, device="cpu")
-        else:
-            from chauffeur_evader.checkpoints import load_main_checkpoint
-
-            if config != MAIN.game or args.clearance != MAIN.clearance:
-                parser.error("Main protocol checkpoints require the main dt and clearance")
-            try:
-                model, audited_settings = load_main_checkpoint(checkpoint)
-            except (OSError, ValueError) as error:
-                parser.error(str(error))
-            checkpoint = Path(audited_settings["loaded_path"])
+        try:
+            model, audited_settings = load_main_checkpoint(checkpoint)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        checkpoint = Path(audited_settings["loaded_path"])
 
         def predict(_state, _config, observation):
             action, _ = model.predict(observation, deterministic=True)
@@ -489,13 +418,9 @@ def main() -> None:
 
             starts = tuple(BENCHMARKS.values())
             runs = {
-                "classical": list(
-                    _pursuer_rollouts(classical_pursuer, starts, config, clearance=args.clearance)
-                ),
-                "heuristic": list(
-                    _pursuer_rollouts(heuristic_pursuer, starts, config, clearance=args.clearance)
-                ),
-                "ppo": list(_ppo_rollouts(predict, starts, config, clearance=args.clearance)),
+                "classical": list(_pursuer_rollouts(classical_pursuer, starts, config)),
+                "heuristic": list(_pursuer_rollouts(heuristic_pursuer, starts, config)),
+                "ppo": list(_ppo_rollouts(predict, starts, config)),
             }
             save_benchmarks(output, runs, config)
             (output / "benchmark_run.json").write_text(
@@ -505,14 +430,14 @@ def main() -> None:
             return
 
     starts = final_grid()
-    heuristic = evaluate_pursuer(heuristic_pursuer, starts, config, clearance=args.clearance)
-    classical = evaluate_pursuer(classical_pursuer, starts, config, clearance=args.clearance)
+    heuristic = evaluate_pursuer(heuristic_pursuer, starts, config)
+    classical = evaluate_pursuer(classical_pursuer, starts, config)
     comparisons = {("heuristic", "classical"): compare(heuristic, classical)}
     output.mkdir(parents=True, exist_ok=True)
     policies = {"heuristic": heuristic, "classical": classical}
     extra = {}
     if predict is not None:
-        ppo = evaluate_ppo(predict, starts, config, clearance=args.clearance)
+        ppo = evaluate_ppo(predict, starts, config)
         policies["ppo"] = ppo
         comparisons["ppo", "heuristic"] = compare(ppo, heuristic)
         comparisons["ppo", "classical"] = compare(ppo, classical)

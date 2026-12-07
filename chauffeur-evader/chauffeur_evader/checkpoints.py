@@ -88,7 +88,7 @@ def load_main_checkpoint(
     else:
         spec = _manifest_checkpoint(manifest_path or source.with_name("manifest.json"), digest)
     check_budgets(tuple(sorted({spec.decisions, spec.training_budget})), MAIN.ppo.n_steps)
-    model, identity = _load_verified(source.resolve(), payload, digest, spec, asdict(MAIN.ppo))
+    model, identity = _load_verified(source.resolve(), payload, digest, spec)
     with ChauffeurPPOEnv() as env:
         if (model.observation_space, model.action_space) != (
             env.observation_space,
@@ -98,11 +98,13 @@ def load_main_checkpoint(
     return model, {**identity, "training_protocol": asdict(MAIN.identity)}
 
 
-def load_checkpoint(path: Path, spec: Checkpoint, ppo: dict) -> tuple[PPO, dict]:
-    """Load an explicitly identified checkpoint with its recorded PPO settings."""
+def _load_recorded_checkpoint(path: Path, spec: Checkpoint, recorded_ppo: dict) -> tuple[PPO, dict]:
+    """Check historical report metadata against the one supported PPO configuration."""
+    if recorded_ppo != asdict(MAIN.ppo):
+        raise ValueError(f"Incompatible recorded PPO settings: {path}")
     path = path.resolve()
     payload = _read_weights(path)
-    return _load_verified(path, payload, sha256(payload).hexdigest(), spec, ppo)
+    return _load_verified(path, payload, sha256(payload).hexdigest(), spec)
 
 
 def _load_verified(
@@ -110,10 +112,10 @@ def _load_verified(
     payload: bytes,
     digest: str,
     spec: Checkpoint,
-    ppo: dict,
 ) -> tuple[PPO, dict]:
     if digest != spec.sha256:
         raise ValueError(f"SHA-256 mismatch for {path}: expected {spec.sha256}, got {digest}")
+    ppo = asdict(MAIN.ppo)
     model = PPO.load(BytesIO(payload), device=ppo["device"])
     expected = {
         **{key: value for key, value in ppo.items() if key not in ("policy", "net_arch")},

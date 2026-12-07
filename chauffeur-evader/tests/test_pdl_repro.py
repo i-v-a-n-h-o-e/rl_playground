@@ -8,7 +8,7 @@ from chauffeur_evader.chauffeur_ppo import ChauffeurPPOEnv
 def test_course_after_localized_curved_pdl():
     before_crossing = (0.19190723123703982, 0.5167969937666678)
     courses = []
-    with ChauffeurPPOEnv(clearance=0.001) as env:
+    with ChauffeurPPOEnv() as env:
         for next_turn in (-1, 1):
             env.reset(options={"state": before_crossing})
             *_, hit = env.step(1)
@@ -26,7 +26,7 @@ def test_defined_course_after_se_near_protective_barrier():
     # P1, smoke seed 43 at 2048 decisions, immediately before arrival at SE.
     start = (0.19358403378625447, 0.3219735390860646)
     turn = 0.036021292209625244
-    with ChauffeurPPOEnv(clearance=0.001) as env:
+    with ChauffeurPPOEnv() as env:
         env.reset(options={"state": start})
         *_, hit = env.step(turn)
         assert hit["event"] == "SE"
